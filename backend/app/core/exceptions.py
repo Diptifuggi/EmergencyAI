@@ -55,6 +55,14 @@ class PipelineStepFailedError(EmergencyIQBaseException):
 
 def _create_handler(status_code: int):
     async def _handler(request: Request, exc: EmergencyIQBaseException):
+        if status_code == 401:
+            return JSONResponse(
+                {
+                    "code": "unauthorized",
+                    "message": exc.message,
+                },
+                status_code=status_code,
+            )
         return JSONResponse({"detail": exc.message}, status_code=status_code)
     return _handler
 

@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import logging
-from logging.handlers import RotatingFileHandler
-import os
+from concurrent_log_handler import ConcurrentRotatingFileHandler
 from pathlib import Path
 
 LOG_DIR = Path("backend/logs")
@@ -23,7 +22,12 @@ def get_logger(name: str) -> logging.Logger:
     console.setFormatter(logging.Formatter(LOG_FORMAT, DATE_FORMAT))
     logger.addHandler(console)
 
-    rotating = RotatingFileHandler(str(LOG_FILE), maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
+    rotating = ConcurrentRotatingFileHandler(
+        str(LOG_FILE),
+        maxBytes=5 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    )
     rotating.setFormatter(logging.Formatter(LOG_FORMAT, DATE_FORMAT))
     logger.addHandler(rotating)
 

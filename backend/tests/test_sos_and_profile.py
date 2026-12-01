@@ -170,6 +170,97 @@ async def test_get_and_update_profile(client_and_db):
     db.commit.assert_awaited()
 
 
+@pytest.mark.asyncio
+async def test_profile_alternate_phone_clear_and_omitted_semantics(client_and_db):
+    client, db = client_and_db
+    user = make_user()
+    app.dependency_overrides[get_current_user] = lambda: UserOut(
+        id=user.id,
+        username=user.username,
+        email=user.email,
+        role_name=user.role_name,
+        is_active=True,
+        created_at=user.created_at,
+    )
+    profile = UserProfile(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        full_name="Test Citizen",
+        phone="+919876543210",
+        alternate_phone="+919876543211",
+        guardian_phone="+919876543212",
+        guardian_relation="Parent",
+        address="Test address, Bengaluru",
+        age=30,
+        blood_group="unknown",
+        medical_consent=False,
+        profile_completed=True,
+        updated_at=datetime.now(UTC),
+    )
+    db.execute = AsyncMock(return_value=mock_exec_result(scalar=profile))
+
+    omitted = await client.put(
+        "/api/v1/users/me/profile",
+        json={"full_name": "Updated Citizen"},
+    )
+    assert omitted.status_code == 200
+    assert profile.alternate_phone == "+919876543211"
+
+    cleared = await client.put(
+        "/api/v1/users/me/profile",
+        json={"alternate_phone": ""},
+    )
+    assert cleared.status_code == 200
+    assert profile.alternate_phone is None
+
+    profile.alternate_phone = "+919876543211"
+    cleared_null = await client.put(
+        "/api/v1/users/me/profile",
+        json={"alternate_phone": None},
+    )
+    assert cleared_null.status_code == 200
+    assert profile.alternate_phone is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "alternate_phone",
+    ["12345", "+919876543210", "+919876543212"],
+)
+async def test_profile_alternate_phone_validation_is_field_level(
+    client_and_db, alternate_phone
+):
+    client, db = client_and_db
+    user = make_user()
+    app.dependency_overrides[get_current_user] = lambda: UserOut(
+        id=user.id,
+        username=user.username,
+        email=user.email,
+        role_name=user.role_name,
+        is_active=True,
+        created_at=user.created_at,
+    )
+    profile = UserProfile(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        phone="+919876543210",
+        guardian_phone="+919876543212",
+        alternate_phone=None,
+        medical_consent=False,
+        profile_completed=True,
+        updated_at=datetime.now(UTC),
+    )
+    db.execute = AsyncMock(return_value=mock_exec_result(scalar=profile))
+
+    response = await client.put(
+        "/api/v1/users/me/profile",
+        json={"alternate_phone": alternate_phone},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"][-1] == "alternate_phone"
+
+
 # ==================== SOS Creation & Deduplication Tests ====================
 
 @pytest.mark.asyncio

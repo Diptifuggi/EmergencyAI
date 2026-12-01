@@ -2,12 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../core/network/api_client.dart';
 import '../core/network/auth_http_client.dart';
-import 'auth_storage_service.dart';
 import 'settings_service.dart';
 import 'sos_location_service.dart';
 
@@ -37,6 +34,10 @@ class QueuedSosAlert {
   int retryCount;
   SosDeliveryState deliveryState;
   String? operatorStatus; // 'pending', 'acknowledged', 'verified', 'closed', 'cancelled'
+  String? failureReason;
+  bool cancelPending;
+  bool cancelledBeforeSend;
+  String? cancelReason;
 
   QueuedSosAlert({
     required this.id,
@@ -53,6 +54,10 @@ class QueuedSosAlert {
     this.retryCount = 0,
     this.deliveryState = SosDeliveryState.queued,
     this.operatorStatus,
+    this.failureReason,
+    this.cancelPending = false,
+    this.cancelledBeforeSend = false,
+    this.cancelReason,
   });
 
   Map<String, dynamic> toJson() => {
@@ -70,6 +75,10 @@ class QueuedSosAlert {
         'retry_count': retryCount,
         'delivery_state': deliveryState.name,
         'operator_status': operatorStatus,
+        'failure_reason': failureReason,
+        'cancel_pending': cancelPending,
+        'cancelled_before_send': cancelledBeforeSend,
+        'cancel_reason': cancelReason,
       };
 
   factory QueuedSosAlert.fromJson(Map<String, dynamic> json) => QueuedSosAlert(
@@ -90,6 +99,10 @@ class QueuedSosAlert {
           orElse: () => SosDeliveryState.queued,
         ),
         operatorStatus: json['operator_status'] as String?,
+        failureReason: json['failure_reason'] as String?,
+        cancelPending: json['cancel_pending'] as bool? ?? false,
+        cancelledBeforeSend: json['cancelled_before_send'] as bool? ?? false,
+        cancelReason: json['cancel_reason'] as String?,
       );
 }
 
@@ -110,6 +123,7 @@ class SosQueueService {
 
   Timer? _statusPollTimer;
   Timer? _liveLocationTimer;
+  final Set<String> _dispatchingAlertIds = {};
 
   static String generateUuid() {
     final random = Random.secure();
@@ -128,7 +142,16 @@ class SosQueueService {
   }
 
   Future<void> init() async {
-    await _loadQueue();
+    final queue = await _loadQueue();
+    final prefs = await SharedPreferences.getInstance();
+    final activeId = prefs.getString(_activeAlertIdKey);
+    _currentActiveAlert = null;
+    for (final alert in queue) {
+      if (alert.id == activeId) {
+        _currentActiveAlert = alert;
+        break;
+      }
+    }
     _processQueue();
   }
 
@@ -187,6 +210,11 @@ class SosQueueService {
   }
 
   Future<void> _dispatchAlert(QueuedSosAlert alert) async {
+    if (alert.deliveryState == SosDeliveryState.cancelled ||
+        alert.cancelPending ||
+        !_dispatchingAlertIds.add(alert.id)) {
+      return;
+    }
     alert.deliveryState = SosDeliveryState.sending;
     _statusController.add(alert);
 
@@ -208,17 +236,26 @@ class SosQueueService {
       final response = await AuthHttpClient.post(
         '/api/v1/sos',
         body: jsonEncode(body),
-        timeout: const Duration(seconds: 15),
+        timeout: const Duration(seconds: 10),
       );
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
         alert.deliveryState = SosDeliveryState.serverReceived;
+        alert.failureReason = null;
         alert.receivedAt = DateTime.tryParse(data['received_at'] ?? '') ?? DateTime.now().toUtc();
         alert.operatorStatus = data['status'] ?? 'pending';
 
         await _saveAlertToQueue(alert);
         _statusController.add(alert);
+
+        if (alert.cancelledBeforeSend) {
+          alert.cancelPending = true;
+          alert.cancelReason ??= 'Cancelled by user';
+          await _saveAlertToQueue(alert);
+          await _sendCancelRequest(alert);
+          return;
+        }
 
         // Start polling operator status and live location streaming if enabled in settings
         _startStatusPolling(alert.id);
@@ -227,41 +264,62 @@ class SosQueueService {
           _startLiveLocationUpdates(alert.id);
         }
       } else {
-        _handleTransmissionFailure(alert);
+        _handleTransmissionFailure(
+          alert,
+          response.statusCode == 401
+              ? 'Please sign in again.'
+              : response.statusCode >= 500
+                  ? 'EmergencyIQ is temporarily unavailable.'
+                  : 'EmergencyIQ could not accept this alert.',
+        );
       }
-    } catch (e) {
-      debugPrint('[SosQueueService] Transmission failed: $e');
-      _handleTransmissionFailure(alert);
+    } on TimeoutException {
+      _handleTransmissionFailure(alert, 'No response yet. The alert remains queued.');
+    } catch (_) {
+      _handleTransmissionFailure(alert, 'No network connection. The alert remains queued.');
+    } finally {
+      _dispatchingAlertIds.remove(alert.id);
     }
   }
 
-  void _handleTransmissionFailure(QueuedSosAlert alert) {
+  void _handleTransmissionFailure(QueuedSosAlert alert, String reason) {
+    if (alert.cancelledBeforeSend || alert.deliveryState == SosDeliveryState.cancelled) {
+      return;
+    }
     alert.retryCount++;
-    alert.deliveryState = SosDeliveryState.queued; // Offline / retry state
+    alert.deliveryState = SosDeliveryState.failed;
+    alert.failureReason = reason;
     _statusController.add(alert);
     _saveAlertToQueue(alert);
 
     // Exponential backoff retry
     final delaySeconds = min(pow(2, alert.retryCount).toInt(), 60);
     Timer(Duration(seconds: delaySeconds), () {
-      if (alert.deliveryState == SosDeliveryState.queued) {
+      if (alert.cancelPending) {
+        _sendCancelRequest(alert);
+      } else if (alert.deliveryState == SosDeliveryState.failed) {
         _dispatchAlert(alert);
       }
     });
+  }
+
+  Future<void> retryAlert(QueuedSosAlert alert) async {
+    if (alert.deliveryState == SosDeliveryState.cancelled || alert.cancelPending) return;
+    alert.deliveryState = SosDeliveryState.queued;
+    alert.failureReason = null;
+    await _saveAlertToQueue(alert);
+    _statusController.add(alert);
+    await _dispatchAlert(alert);
   }
 
   void _startStatusPolling(String alertId) {
     _statusPollTimer?.cancel();
     _statusPollTimer = Timer.periodic(const Duration(seconds: 5), (timer) async {
       try {
-        final baseUrl = await ApiClient.getBaseUrl();
-        final uri = Uri.parse('$baseUrl/api/v1/sos/$alertId/status');
-        final token = await AuthStorageService.getAccessToken();
-
-        final response = await http.get(uri, headers: {
-          'Accept': 'application/json',
-          if (token != null) 'Authorization': 'Bearer $token',
-        }).timeout(const Duration(seconds: 10));
+        final response = await AuthHttpClient.get(
+          '/api/v1/sos/$alertId/status',
+          timeout: const Duration(seconds: 10),
+        );
 
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -272,7 +330,10 @@ class SosQueueService {
               _currentActiveAlert!.deliveryState = SosDeliveryState.acknowledgedByOperator;
             } else if (opStatus == 'verified') {
               _currentActiveAlert!.deliveryState = SosDeliveryState.verified;
-            } else if (opStatus == 'closed' || opStatus == 'cancelled' || opStatus == 'false_alarm') {
+            } else if (opStatus == 'cancelled') {
+              _currentActiveAlert!.deliveryState = SosDeliveryState.cancelled;
+              timer.cancel();
+            } else if (opStatus == 'closed' || opStatus == 'false_alarm') {
               _currentActiveAlert!.deliveryState = SosDeliveryState.closed;
               _stopLiveLocationUpdates();
               timer.cancel();
@@ -281,8 +342,8 @@ class SosQueueService {
             await _saveAlertToQueue(_currentActiveAlert!);
           }
         }
-      } catch (e) {
-        debugPrint('[SosQueueService] Status polling error: $e');
+      } catch (_) {
+        if (kDebugMode) debugPrint('[SosQueueService] Status polling failed.');
       }
     });
   }
@@ -293,16 +354,8 @@ class SosQueueService {
       try {
         final fix = await SosLocationService.captureLocation();
         if (fix.latitude != null && fix.longitude != null) {
-          final baseUrl = await ApiClient.getBaseUrl();
-          final uri = Uri.parse('$baseUrl/api/v1/sos/$alertId/location');
-          final token = await AuthStorageService.getAccessToken();
-
-          await http.post(
-            uri,
-            headers: {
-              'Content-Type': 'application/json',
-              if (token != null) 'Authorization': 'Bearer $token',
-            },
+          await AuthHttpClient.post(
+            '/api/v1/sos/$alertId/location',
             body: jsonEncode({
               'latitude': fix.latitude,
               'longitude': fix.longitude,
@@ -321,35 +374,63 @@ class SosQueueService {
   }
 
   Future<bool> cancelActiveAlert({String reason = 'User cancelled'}) async {
-    if (_currentActiveAlert == null) return false;
-    final alertId = _currentActiveAlert!.id;
+    final alert = _currentActiveAlert;
+    if (alert == null) return false;
     _stopLiveLocationUpdates();
     _statusPollTimer?.cancel();
 
+    if (alert.receivedAt == null &&
+        alert.deliveryState != SosDeliveryState.serverReceived &&
+        alert.deliveryState != SosDeliveryState.acknowledgedByOperator &&
+        alert.deliveryState != SosDeliveryState.verified) {
+      alert.cancelledBeforeSend = true;
+      alert.cancelPending = false;
+      alert.cancelReason = reason;
+      alert.deliveryState = SosDeliveryState.cancelled;
+      alert.operatorStatus = 'cancelled_before_send';
+      await _removeAlertFromQueue(alert.id);
+      _statusController.add(alert);
+      return true;
+    }
+
+    alert.cancelPending = true;
+    alert.cancelReason = reason;
+    await _saveAlertToQueue(alert);
+    final cancelled = await _sendCancelRequest(alert);
+    return cancelled;
+  }
+
+  Future<bool> _sendCancelRequest(QueuedSosAlert alert) async {
     try {
-      final baseUrl = await ApiClient.getBaseUrl();
-      final uri = Uri.parse('$baseUrl/api/v1/sos/$alertId/cancel');
-      final token = await AuthStorageService.getAccessToken();
-
-      final res = await http.post(
-        uri,
-        headers: {
-          'Content-Type': 'application/json',
-          if (token != null) 'Authorization': 'Bearer $token',
-        },
-        body: jsonEncode({'reason': reason}),
-      ).timeout(const Duration(seconds: 10));
-
-      if (res.statusCode == 200) {
-        _currentActiveAlert!.deliveryState = SosDeliveryState.cancelled;
-        _currentActiveAlert!.operatorStatus = 'cancelled';
-        _statusController.add(_currentActiveAlert!);
-        await _saveAlertToQueue(_currentActiveAlert!);
+      final response = await AuthHttpClient.post(
+        '/api/v1/sos/${alert.id}/cancel',
+        body: jsonEncode({'reason': alert.cancelReason ?? 'Cancelled by user'}),
+        timeout: const Duration(seconds: 10),
+      );
+      if (response.statusCode == 200 || response.statusCode == 404) {
+        alert.deliveryState = SosDeliveryState.cancelled;
+        alert.operatorStatus = 'cancelled';
+        alert.cancelPending = false;
+        alert.failureReason = null;
+        await _removeAlertFromQueue(alert.id);
+        _statusController.add(alert);
         return true;
       }
-    } catch (e) {
-      debugPrint('[SosQueueService] Cancel call failed: $e');
+      alert.failureReason = response.statusCode == 401
+          ? 'Please sign in again to send the cancel request.'
+          : 'The server could not accept the cancel request.';
+    } on TimeoutException {
+      alert.failureReason = 'Cancel request will be sent when you are online.';
+    } catch (_) {
+      alert.failureReason = 'Cancel request will be sent when you are online.';
     }
+    alert.cancelPending = true;
+    await _saveAlertToQueue(alert);
+    _statusController.add(alert);
+    final delaySeconds = min(pow(2, max(alert.retryCount, 1)).toInt(), 60);
+    Timer(Duration(seconds: delaySeconds), () {
+      if (alert.cancelPending) _sendCancelRequest(alert);
+    });
     return false;
   }
 
@@ -366,6 +447,19 @@ class SosQueueService {
     await prefs.setStringList(_queueKey, rawList);
   }
 
+  Future<void> _removeAlertFromQueue(String alertId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final queue = await _loadQueue();
+    queue.removeWhere((alert) => alert.id == alertId);
+    await prefs.setStringList(
+      _queueKey,
+      queue.map((alert) => jsonEncode(alert.toJson())).toList(),
+    );
+    if (prefs.getString(_activeAlertIdKey) == alertId) {
+      await prefs.remove(_activeAlertIdKey);
+    }
+  }
+
   Future<List<QueuedSosAlert>> _loadQueue() async {
     final prefs = await SharedPreferences.getInstance();
     final rawList = prefs.getStringList(_queueKey) ?? [];
@@ -375,7 +469,10 @@ class SosQueueService {
   Future<void> _processQueue() async {
     final queue = await _loadQueue();
     for (final alert in queue) {
-      if (alert.deliveryState == SosDeliveryState.queued) {
+      if (alert.cancelPending) {
+        _sendCancelRequest(alert);
+      } else if (alert.deliveryState == SosDeliveryState.queued ||
+          alert.deliveryState == SosDeliveryState.failed) {
         _dispatchAlert(alert);
       }
     }

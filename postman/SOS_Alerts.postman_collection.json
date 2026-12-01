@@ -34,6 +34,230 @@
   ],
   "item": [
     {
+      "name": "Registration and Caller",
+      "item": [
+        {
+          "name": "Profile GET - missing Authorization",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/api/v1/users/me/profile" }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.response.to.have.status(401);",
+                  "pm.expect(pm.response.json()).to.include({ code: 'unauthorized' });"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Profile PUT - missing Authorization",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": { "raw": "{{base_url}}/api/v1/users/me/profile" }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.response.to.have.status(401);",
+                  "pm.expect(pm.response.json()).to.include({ code: 'unauthorized' });"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Profile GET - valid citizen token",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{citizen_token}}" }
+            ],
+            "url": { "raw": "{{base_url}}/api/v1/users/me/profile" }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": ["pm.response.to.have.status(200);"],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Profile PUT - valid citizen token, alternate omitted",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{citizen_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"full_name\":\"Postman Citizen\",\"phone\":\"+919876543210\",\"guardian_phone\":\"+919876543212\",\"guardian_relation\":\"Parent\",\"address\":\"Postman test address, Bengaluru\",\"age\":30,\"blood_group\":\"unknown\",\"medical_consent\":false}"
+            },
+            "url": { "raw": "{{base_url}}/api/v1/users/me/profile" }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": ["pm.response.to.have.status(200);"],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Profile PUT - clear alternate with null",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{citizen_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"full_name\":\"Postman Citizen\",\"phone\":\"+919876543210\",\"alternate_phone\":null,\"guardian_phone\":\"+919876543212\",\"guardian_relation\":\"Parent\",\"address\":\"Postman test address, Bengaluru\",\"age\":30,\"blood_group\":\"unknown\",\"medical_consent\":false}"
+            },
+            "url": { "raw": "{{base_url}}/api/v1/users/me/profile" }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.response.to.have.status(200);",
+                  "pm.expect(pm.response.json().alternate_phone).to.eql(null);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Profile PUT - clear alternate with empty string",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{citizen_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"alternate_phone\":\"\"}"
+            },
+            "url": { "raw": "{{base_url}}/api/v1/users/me/profile" }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.response.to.have.status(200);",
+                  "pm.expect(pm.response.json().alternate_phone).to.eql(null);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Profile PUT - malformed alternate returns field error",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{citizen_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"alternate_phone\":\"12345\"}"
+            },
+            "url": { "raw": "{{base_url}}/api/v1/users/me/profile" }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.response.to.have.status(422);",
+                  "pm.expect(pm.response.json().detail[0].loc).to.include('alternate_phone');"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Profile PUT - alternate matches caller phone",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{citizen_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"phone\":\"+919876543210\",\"guardian_phone\":\"+919876543212\",\"alternate_phone\":\"+919876543210\"}"
+            },
+            "url": { "raw": "{{base_url}}/api/v1/users/me/profile" }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.response.to.have.status(422);",
+                  "pm.expect(pm.response.json().detail[0].loc).to.include('alternate_phone');"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Profile PUT - alternate matches guardian phone",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{citizen_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"phone\":\"+919876543210\",\"guardian_phone\":\"+919876543212\",\"alternate_phone\":\"+919876543212\"}"
+            },
+            "url": { "raw": "{{base_url}}/api/v1/users/me/profile" }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.response.to.have.status(422);",
+                  "pm.expect(pm.response.json().detail[0].loc).to.include('alternate_phone');"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "1. Citizen Login / Token Retrieval",
       "event": [
         {

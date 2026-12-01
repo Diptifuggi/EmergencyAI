@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 from uuid import UUID
-from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, EmailStr, Field, ValidationInfo, field_validator, model_validator
 
 VALID_BLOOD_GROUPS = {"A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "unknown"}
 
@@ -28,8 +28,8 @@ def normalize_indian_phone(value: Optional[str]) -> Optional[str]:
 class UserProfileUpdate(BaseModel):
     full_name: Optional[str] = Field(None, max_length=255)
     phone: Optional[str] = None
-    alternate_phone: Optional[str] = None
     guardian_phone: Optional[str] = None
+    alternate_phone: Optional[str] = None
     guardian_relation: Optional[str] = Field(None, max_length=50)
     address: Optional[str] = None
     age: Optional[int] = Field(None, ge=1, le=120)
@@ -38,10 +38,23 @@ class UserProfileUpdate(BaseModel):
     medical_history: Optional[str] = None
     medical_consent: bool = False
 
-    @field_validator("phone", "alternate_phone", "guardian_phone")
+    @field_validator("phone", "guardian_phone")
     @classmethod
     def validate_phone(cls, v: Optional[str]) -> Optional[str]:
         return normalize_indian_phone(v)
+
+    @field_validator("alternate_phone")
+    @classmethod
+    def validate_alternate_phone(
+        cls, value: Optional[str], info: ValidationInfo
+    ) -> Optional[str]:
+        normalized = normalize_indian_phone(value)
+        if normalized is not None and normalized in {
+            info.data.get("phone"),
+            info.data.get("guardian_phone"),
+        }:
+            raise ValueError("Alternate phone must differ from phone and guardian phone")
+        return normalized
 
     @field_validator("blood_group")
     @classmethod
@@ -371,6 +384,7 @@ class TrackPointOut(BaseModel):
     accuracy_m: Optional[float] = None
     battery_pct: Optional[int] = None
     recorded_at: datetime
+    received_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
 

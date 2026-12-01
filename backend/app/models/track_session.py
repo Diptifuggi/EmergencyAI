@@ -2,21 +2,41 @@ from __future__ import annotations
 
 import enum
 import uuid
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, synonym
 
 from app.core.database import Base
 
 
 class TrackSessionStatus(str, enum.Enum):
     ACTIVE = "active"
-    ENDED = "ended"
+    STOPPED = "stopped"
+    ENDED = "stopped"
     EXPIRED = "expired"
 
 
 class TrackSession(Base):
     __tablename__ = "track_sessions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'stopped', 'expired')",
+            name="ck_track_sessions_status",
+        ),
+        Index("ix_track_sessions_user_id_status", "user_id", "status"),
+    )
 
     id = Column(
         UUID(as_uuid=True),
@@ -26,16 +46,14 @@ class TrackSession(Base):
 
     user_id = Column(
         UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
+        ForeignKey("users.id"),
         nullable=False,
-        index=True,
     )
 
     share_token = Column(
         String(128),
         unique=True,
         nullable=False,
-        index=True,
     )
 
     duration_hours = Column(Integer, nullable=False)
@@ -45,34 +63,30 @@ class TrackSession(Base):
         default=False,
         server_default="false",
     )
-    sos_alert_id = Column(
-        UUID(as_uuid=True),
-        ForeignKey("sos_alerts.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
     status = Column(
         String(30),
         nullable=False,
         default=TrackSessionStatus.ACTIVE.value,
         server_default=TrackSessionStatus.ACTIVE.value,
-        index=True,
     )
 
-    started_at = Column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        nullable=False,
+    started_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    stopped_at = Column(DateTime(timezone=True), nullable=True)
+    ended_at = synonym("stopped_at")
+    linked_alert_id = Column(
+        "linked_alert_id",
+        UUID(as_uuid=True),
+        ForeignKey("sos_alerts.id", ondelete="SET NULL"),
+        nullable=True,
     )
-    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
-    ended_at = Column(DateTime(timezone=True), nullable=True)
+    sos_alert_id = synonym("linked_alert_id")
 
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False,
     )
-
     user = relationship("User", foreign_keys=[user_id])
     points = relationship(
         "TrackPoint",
@@ -85,6 +99,7 @@ class TrackPoint(Base):
     __tablename__ = "track_points"
     __table_args__ = (
         UniqueConstraint("session_id", "client_point_id", name="uq_track_point_client_id"),
+        Index("ix_track_points_session_id_recorded_at", "session_id", "recorded_at"),
     )
 
     id = Column(
@@ -97,7 +112,6 @@ class TrackPoint(Base):
         UUID(as_uuid=True),
         ForeignKey("track_sessions.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
 
     client_point_id = Column(String(64), nullable=True)
@@ -110,7 +124,11 @@ class TrackPoint(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False,
-        index=True,
+    )
+    received_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
     )
 
     session = relationship("TrackSession", back_populates="points")

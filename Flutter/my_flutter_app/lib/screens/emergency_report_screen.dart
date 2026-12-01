@@ -16,11 +16,13 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/constants/emergency_services.dart';
 import '../core/language/emergency_language_option.dart';
 import '../core/language/language_mapper.dart';
+import '../core/navigation/app_routes.dart';
 import '../core/network/api_client.dart';
 import '../core/network/api_config.dart';
 import '../l10n/app_localizations.dart';
 import '../models/emergency_call.dart';
 import '../models/emergency_location.dart';
+import '../services/auth_state_service.dart';
 import '../services/emergency_api_service.dart';
 import '../services/home_feature_api_service.dart';
 import '../services/location_service.dart';
@@ -93,14 +95,33 @@ class _EmergencyReportScreenState extends State<EmergencyReportScreen> {
   void initState() {
     super.initState();
     _textController.addListener(_invalidateSubmissionKeys);
+    AuthStateService.statusNotifier.addListener(_syncProtectedPolling);
+    AppRoutes.currentRouteNotifier.addListener(_syncProtectedPolling);
     _initBackendConnection();
     _checkInitialState();
-    _refreshUnreadCount();
-    _notifPollTimer = Timer.periodic(const Duration(seconds: 15), (_) => _refreshUnreadCount());
-    _refreshHomeLocationBar();
+    _syncProtectedPolling();
+  }
+
+  void _syncProtectedPolling() {
+    final canPoll = AuthStateService.isAuthenticated && !AppRoutes.isCurrentRoutePublic;
+    if (canPoll) {
+      _refreshUnreadCount();
+      _refreshHomeLocationBar();
+      _notifPollTimer ??= Timer.periodic(const Duration(seconds: 15), (_) {
+        if (AuthStateService.isAuthenticated && !AppRoutes.isCurrentRoutePublic) {
+          _refreshUnreadCount();
+        }
+      });
+    } else {
+      _notifPollTimer?.cancel();
+      _notifPollTimer = null;
+    }
   }
 
   Future<void> _refreshUnreadCount() async {
+    if (!AuthStateService.isAuthenticated || AppRoutes.isCurrentRoutePublic) {
+      return;
+    }
     final count = await HomeFeatureApiService.getUnreadNotificationCount();
     if (mounted) {
       setState(() => _unreadNotifications = count);
@@ -111,6 +132,10 @@ class _EmergencyReportScreenState extends State<EmergencyReportScreen> {
     final cached = await HomeFeatureApiService.getCachedAddress();
     if (mounted && cached != null && _resolvedAddress == null) {
       setState(() => _resolvedAddress = cached);
+    }
+
+    if (!AuthStateService.isAuthenticated || AppRoutes.isCurrentRoutePublic) {
+      return;
     }
 
     final perm = await SosLocationService.checkPermission();
@@ -159,6 +184,8 @@ class _EmergencyReportScreenState extends State<EmergencyReportScreen> {
 
   @override
   void dispose() {
+    AuthStateService.statusNotifier.removeListener(_syncProtectedPolling);
+    AppRoutes.currentRouteNotifier.removeListener(_syncProtectedPolling);
     _notifPollTimer?.cancel();
     _scrollController.dispose();
     _connectivitySub?.cancel();
@@ -1260,6 +1287,7 @@ class _EmergencyReportScreenState extends State<EmergencyReportScreen> {
           if (!mounted) return;
           Navigator.of(context).push(
             MaterialPageRoute(
+              settings: RouteSettings(name: loggedIn ? null : AppRoutes.login),
               builder: (_) => loggedIn ? const EditProfileScreen() : const LoginScreen(),
             ),
           );

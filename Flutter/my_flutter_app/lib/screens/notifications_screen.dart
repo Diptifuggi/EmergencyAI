@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 
+import '../core/navigation/app_routes.dart';
 import '../l10n/app_localizations.dart';
+import '../services/auth_state_service.dart';
 import '../services/home_feature_api_service.dart';
 
 class NotificationsScreen extends StatefulWidget {
@@ -19,12 +21,35 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   @override
   void initState() {
     super.initState();
-    _load();
-    _pollTimer = Timer.periodic(const Duration(seconds: 15), (_) => _load(silent: true));
+    AuthStateService.statusNotifier.addListener(_onAuthOrRouteChanged);
+    AppRoutes.currentRouteNotifier.addListener(_onAuthOrRouteChanged);
+    _syncPolling();
+  }
+
+  void _onAuthOrRouteChanged() {
+    _syncPolling();
+  }
+
+  void _syncPolling() {
+    final canPoll = AuthStateService.isAuthenticated && !AppRoutes.isCurrentRoutePublic;
+    if (canPoll) {
+      _load();
+      _pollTimer ??= Timer.periodic(const Duration(seconds: 15), (_) {
+        if (AuthStateService.isAuthenticated && !AppRoutes.isCurrentRoutePublic) {
+          _load(silent: true);
+        }
+      });
+    } else {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   @override
   void dispose() {
+    AuthStateService.statusNotifier.removeListener(_onAuthOrRouteChanged);
+    AppRoutes.currentRouteNotifier.removeListener(_onAuthOrRouteChanged);
     _pollTimer?.cancel();
     super.dispose();
   }

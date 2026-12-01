@@ -186,6 +186,9 @@ export default function CallDetailPage() {
                   <div className="text-sm text-gray-500">Caller Details</div>
                   <div className="text-3xl font-bold text-orange-600">{call?.phone || '—'}</div>
                   <div className="text-xl">{call?.caller_name || 'Unknown'}</div>
+                  <div className="mt-1 text-sm text-gray-600">
+                    Alternate: {call?.alternate_phone || 'Not provided'}
+                  </div>
                   <div className="mt-2 text-sm text-gray-600">{call?.address || 'Address not available'}</div>
                   <div className="mt-2"><Button onClick={()=>window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(call?.address || '')}`, '_blank')}>Get Location</Button></div>
                 </>

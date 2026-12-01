@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +38,12 @@ from .audit import record_audit_log
 
 class AdminResetPasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=8)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str) -> str:
+        validate_password_policy(value)
+        return value
 
 router = APIRouter()
 
@@ -94,9 +100,29 @@ async def update_my_profile(
         profile = UserProfile(user_id=current_user.id)
         db.add(profile)
 
+    if "alternate_phone" in payload.model_fields_set and payload.alternate_phone is not None:
+        own_phone = payload.phone if payload.phone is not None else profile.phone
+        guardian_phone = (
+            payload.guardian_phone
+            if payload.guardian_phone is not None
+            else profile.guardian_phone
+        )
+        if payload.alternate_phone in {own_phone, guardian_phone}:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=[
+                    {
+                        "loc": ["body", "alternate_phone"],
+                        "msg": "Alternate phone must differ from phone and guardian phone",
+                        "type": "value_error",
+                    }
+                ],
+            )
+
     profile.full_name = payload.full_name
     profile.phone = payload.phone
-    profile.alternate_phone = payload.alternate_phone
+    if "alternate_phone" in payload.model_fields_set:
+        profile.alternate_phone = payload.alternate_phone
     profile.guardian_phone = payload.guardian_phone
     profile.guardian_relation = payload.guardian_relation
     profile.address = payload.address

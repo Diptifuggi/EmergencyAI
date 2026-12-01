@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/network/auth_http_client.dart';
@@ -148,21 +151,43 @@ class HomeFeatureApiService {
     double? longitude,
     double? accuracyM,
   }) async {
-    final resp = await AuthHttpClient.post(
-      '/api/v1/track/start',
-      body: jsonEncode({
-        'duration_hours': durationHours,
-        'share_with_control_room': shareWithControlRoom,
-        if (sosAlertId != null) 'sos_alert_id': sosAlertId,
-        'latitude': latitude,
-        'longitude': longitude,
-        'accuracy_m': accuracyM,
-      }),
-    );
-    if (resp.statusCode == 201 || resp.statusCode == 200) {
-      return jsonDecode(resp.body) as Map<String, dynamic>;
+    try {
+      final resp = await AuthHttpClient.post(
+        '/api/v1/track/start',
+        body: jsonEncode({
+          'duration_hours': durationHours,
+          'share_with_control_room': shareWithControlRoom,
+          if (sosAlertId != null) 'sos_alert_id': sosAlertId,
+          'latitude': latitude,
+          'longitude': longitude,
+          'accuracy_m': accuracyM,
+        }),
+      );
+      if (resp.statusCode == 201 || resp.statusCode == 200) {
+        return jsonDecode(resp.body) as Map<String, dynamic>;
+      }
+      if (resp.statusCode == 401 || resp.statusCode == 403) {
+        throw const TrackMeApiException('Please sign in again to start TrackMe.');
+      }
+      if (resp.statusCode >= 500) {
+        throw const TrackMeApiException(
+          'EmergencyIQ is temporarily unavailable. Please try again.',
+        );
+      }
+      throw const TrackMeApiException('TrackMe could not start. Please try again.');
+    } on TimeoutException {
+      throw const TrackMeApiException(
+        'No network response. Check your connection and try again.',
+      );
+    } on SocketException {
+      throw const TrackMeApiException(
+        'No network connection. Connect to the network and try again.',
+      );
+    } on http.ClientException {
+      throw const TrackMeApiException(
+        'No network connection. Connect to the network and try again.',
+      );
     }
-    throw Exception('Failed to start TrackMe (${resp.statusCode})');
   }
 
   static Future<bool> sendTrackPointsBatch(
@@ -223,4 +248,13 @@ class HomeFeatureApiService {
     } catch (_) {}
     return null;
   }
+}
+
+class TrackMeApiException implements Exception {
+  final String message;
+
+  const TrackMeApiException(this.message);
+
+  @override
+  String toString() => message;
 }

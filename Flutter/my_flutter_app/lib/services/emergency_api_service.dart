@@ -9,8 +9,8 @@ import 'package:http/http.dart' as http;
 import '../core/language/language_mapper.dart';
 import '../core/network/api_client.dart';
 import '../core/network/api_config.dart';
+import '../core/network/auth_http_client.dart';
 import '../models/emergency_call.dart';
-import 'auth_storage_service.dart';
 
 class EmergencyApiService {
   Uri _endpoint(String baseUrl, String path) => Uri.parse('$baseUrl$path');
@@ -25,12 +25,13 @@ class EmergencyApiService {
     Future<http.Response> request, {
     required String method,
     required Uri uri,
+    Duration timeout = ApiConfig.requestTimeout,
   }) async {
     final stopwatch = Stopwatch()..start();
     final endpoint = _safePath(uri);
     _log('$method $endpoint request start');
     try {
-      final response = await request.timeout(ApiConfig.requestTimeout);
+      final response = await request.timeout(timeout);
       _log(
         '$method $endpoint response status=${response.statusCode} '
         'elapsed_ms=${stopwatch.elapsedMilliseconds}',
@@ -57,54 +58,46 @@ class EmergencyApiService {
     }
   }
 
-  Future<http.Response> _sendMultipart(http.MultipartRequest request) async {
-    final token = await AuthStorageService.getAccessToken();
-    if (token != null && token.isNotEmpty && !request.headers.containsKey('Authorization')) {
-      request.headers['Authorization'] = 'Bearer $token';
-    }
-    final endpoint = _safePath(request.url);
+  Future<http.Response> _sendMultipart(
+    Uri uri,
+    Future<http.MultipartRequest> Function() requestFactory,
+  ) async {
+    final endpoint = _safePath(uri);
     final stopwatch = Stopwatch()..start();
-    var phase = 'send/upload/response-headers';
-    _log('${request.method} $endpoint multipart request start');
+    _log('POST $endpoint multipart request start');
     try {
-      final streamed = await request.send().timeout(ApiConfig.uploadTimeout);
-      phase = 'response-body';
-      final response = await http.Response.fromStream(streamed)
-          .timeout(ApiConfig.uploadTimeout);
-      _log(
-        '${request.method} $endpoint response status=${response.statusCode} '
-        'elapsed_ms=${stopwatch.elapsedMilliseconds}',
+      final response = await _request(
+        AuthHttpClient.sendMultipart(
+          uri,
+          requestFactory,
+          timeout: ApiConfig.uploadTimeout,
+        ),
+        method: 'POST',
+        uri: uri,
+        timeout: ApiConfig.uploadTimeout,
       );
+      _log('POST $endpoint response status=${response.statusCode} '
+          'elapsed_ms=${stopwatch.elapsedMilliseconds}');
       return response;
     } on TimeoutException catch (error) {
       _log(
-        '${request.method} $endpoint timeout phase=$phase '
-        'type=${error.runtimeType} elapsed_ms=${stopwatch.elapsedMilliseconds}',
+        'POST $endpoint timeout type=${error.runtimeType} '
+        'elapsed_ms=${stopwatch.elapsedMilliseconds}',
       );
       throw ApiException('Backend request timed out. Please try again.');
     } on SocketException catch (error) {
       _log(
-        '${request.method} $endpoint connection failure phase=$phase '
-        'type=${error.runtimeType} elapsed_ms=${stopwatch.elapsedMilliseconds}',
+        'POST $endpoint connection failure type=${error.runtimeType} '
+        'elapsed_ms=${stopwatch.elapsedMilliseconds}',
       );
       throw ApiException('Cannot connect to EmergencyIQ backend.');
     } on http.ClientException catch (error) {
       _log(
-        '${request.method} $endpoint client failure phase=$phase '
-        'type=${error.runtimeType} elapsed_ms=${stopwatch.elapsedMilliseconds}',
+        'POST $endpoint client failure type=${error.runtimeType} '
+        'elapsed_ms=${stopwatch.elapsedMilliseconds}',
       );
       throw ApiException('Cannot connect to EmergencyIQ backend.');
     }
-  }
-
-  Future<Map<String, String>> _jsonHeaders({String? idempotencyKey}) async {
-    final token = await AuthStorageService.getAccessToken();
-    return {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-      if (idempotencyKey != null && idempotencyKey.isNotEmpty) 'Idempotency-Key': idempotencyKey,
-    };
   }
 
   Future<Map<String, dynamic>> healthCheck() async {
@@ -123,7 +116,8 @@ class EmergencyApiService {
     }
     final body = jsonDecode(response.body);
     if (body is! Map<String, dynamic>) {
-      throw ApiException('EmergencyIQ backend returned an invalid health response.');
+      throw ApiException(
+          'EmergencyIQ backend returned an invalid health response.');
     }
     return body;
   }
@@ -146,19 +140,21 @@ class EmergencyApiService {
     required Uint8List bytes,
   }) async {
     final baseUrl = await ApiClient.getBaseUrl();
-    final request = http.MultipartRequest(
-      'POST',
-      _endpoint(
-        baseUrl,
-        ApiConfig.mapSnapshotEndpoint.replaceAll('{callId}', callId),
-      ),
-    )..files.add(http.MultipartFile.fromBytes(
-        'map_snapshot',
-        bytes,
-        filename: 'map_snapshot.png',
-        contentType: http.MediaType('image', 'png'),
-      ));
-    final response = await _sendMultipart(request);
+    final uri = _endpoint(
+      baseUrl,
+      ApiConfig.mapSnapshotEndpoint.replaceAll('{callId}', callId),
+    );
+    Future<http.MultipartRequest> buildRequest() async {
+      return http.MultipartRequest('POST', uri)
+        ..files.add(http.MultipartFile.fromBytes(
+          'map_snapshot',
+          bytes,
+          filename: 'map_snapshot.png',
+          contentType: http.MediaType('image', 'png'),
+        ));
+    }
+
+    final response = await _sendMultipart(uri, buildRequest);
     if (response.statusCode != 200) {
       throw ApiException(
         _backendError(response, 'Unable to upload the map snapshot.'),
@@ -186,30 +182,34 @@ class EmergencyApiService {
   }) async {
     final baseUrl = await ApiClient.getBaseUrl();
     final uri = _endpoint(baseUrl, ApiConfig.sttEndpoint);
-    final request = http.MultipartRequest(
-      'POST',
-      uri,
-    )..fields['language_code'] = _sarvamLanguageCode(language);
     final payload = audioBytes ?? await audioFile.readAsBytes();
     if (payload.isEmpty) {
       throw ApiException('Audio recording is empty. Please record again.');
     }
-    request.files.add(http.MultipartFile.fromBytes(
-      'file',
-      payload,
-      filename: audioFile.path.split(Platform.pathSeparator).last,
-      contentType: _audioMediaType(audioFile.path),
-    ));
+    Future<http.MultipartRequest> buildRequest() async {
+      final request = http.MultipartRequest('POST', uri)
+        ..fields['language_code'] = _sarvamLanguageCode(language);
+      request.files.add(http.MultipartFile.fromBytes(
+        'file',
+        payload,
+        filename: audioFile.path.split(Platform.pathSeparator).last,
+        contentType: _audioMediaType(audioFile.path),
+      ));
+      return request;
+    }
+
     _log('POST ${ApiConfig.sttEndpoint}');
-    final response = await _sendMultipart(request);
+    final response = await _sendMultipart(uri, buildRequest);
     _log('Status: ${response.statusCode}');
     if (response.statusCode != 200) {
-      throw ApiException(_backendError(response, 'Unable to transcribe audio. Please try again.'));
+      throw ApiException(_backendError(
+          response, 'Unable to transcribe audio. Please try again.'));
     }
     final body = jsonDecode(response.body) as Map<String, dynamic>;
     final result = SarvamTranscription.fromJson(body);
     if (result.transcript.trim().isEmpty) {
-      throw ApiException('No speech was detected. Please record a clearer message.');
+      throw ApiException(
+          'No speech was detected. Please record a clearer message.');
     }
     _log('Transcription completed.');
     return result;
@@ -252,21 +252,30 @@ class EmergencyApiService {
       final detail = body['detail'];
       if (detail is String && detail.trim().isNotEmpty) return detail;
       if (detail is List) {
-        final messages = detail.whereType<Map>().map((item) {
-          final location = item['loc'];
-          final field = location is List && location.isNotEmpty
-              ? location.skip(1).join('.')
-              : 'request';
-          final message = item['msg']?.toString();
-          return message == null || message.isEmpty ? null : '$field: $message';
-        }).whereType<String>().toList();
-        if (messages.isNotEmpty) return 'Invalid request: ${messages.join('; ')}';
+        final messages = detail
+            .whereType<Map>()
+            .map((item) {
+              final location = item['loc'];
+              final field = location is List && location.isNotEmpty
+                  ? location.skip(1).join('.')
+                  : 'request';
+              final message = item['msg']?.toString();
+              return message == null || message.isEmpty
+                  ? null
+                  : '$field: $message';
+            })
+            .whereType<String>()
+            .toList();
+        if (messages.isNotEmpty)
+          return 'Invalid request: ${messages.join('; ')}';
       }
     } catch (_) {
       // Keep server internals and malformed responses out of the UI.
     }
-    if (response.statusCode == 400) return 'The request is invalid. Please review it and try again.';
-    if (response.statusCode == 422) return 'Some submitted information is invalid. Please review it and try again.';
+    if (response.statusCode == 400)
+      return 'The request is invalid. Please review it and try again.';
+    if (response.statusCode == 422)
+      return 'Some submitted information is invalid. Please review it and try again.';
     return fallback;
   }
 
@@ -282,11 +291,10 @@ class EmergencyApiService {
   }) async {
     final baseUrl = await ApiClient.getBaseUrl();
     final uri = _endpoint(baseUrl, ApiConfig.textEmergencyEndpoint);
-    final reqHeaders = await _jsonHeaders(idempotencyKey: idempotencyKey);
     final response = await _request(
-      ApiClient.client.post(
-        uri,
-        headers: reqHeaders,
+      AuthHttpClient.post(
+        ApiConfig.textEmergencyEndpoint,
+        headers: {'Idempotency-Key': idempotencyKey},
         body: jsonEncode({
           'text': text.trim(),
           'language': _validatedLanguage(language),
@@ -297,6 +305,7 @@ class EmergencyApiService {
           'source': 'flutter',
           if (clientMetadata != null) 'client_metadata': clientMetadata,
         }),
+        timeout: ApiConfig.requestTimeout,
       ),
       method: 'POST',
       uri: uri,
@@ -333,41 +342,40 @@ class EmergencyApiService {
     final baseUrl = await ApiClient.getBaseUrl();
     final uri = _endpoint(baseUrl, ApiConfig.voiceTextEmergencyEndpoint);
     _log('POST ${ApiConfig.voiceTextEmergencyEndpoint}');
-    final request = http.MultipartRequest('POST', uri)
-      ..fields['language'] = _validatedLanguage(language)
-      ..fields['transcription'] = transcription.trim()
-      ..fields['source'] = 'flutter'
-      ..headers['Idempotency-Key'] = idempotencyKey;
-    await _addMapSnapshot(request, mapSnapshot);
-
-    if (latitude != null) {
-      request.fields['latitude'] = latitude.toString();
-    }
-    if (longitude != null) {
-      request.fields['longitude'] = longitude.toString();
-    }
-    if (locationAccuracy != null) {
-      request.fields['location_accuracy'] = locationAccuracy.toString();
-    }
-    if (locationTimestamp != null) {
-      request.fields['location_timestamp'] =
-          locationTimestamp.toUtc().toIso8601String();
-    }
-    if (clientMetadata != null) {
-      request.fields['client_metadata'] = jsonEncode(clientMetadata);
-    }
-
     final payload = audioBytes ?? await audioFile.readAsBytes();
-    request.files.add(
-      http.MultipartFile.fromBytes(
+    Future<http.MultipartRequest> buildRequest() async {
+      final request = http.MultipartRequest('POST', uri)
+        ..fields['language'] = _validatedLanguage(language)
+        ..fields['transcription'] = transcription.trim()
+        ..fields['source'] = 'flutter'
+        ..headers['Idempotency-Key'] = idempotencyKey;
+      await _addMapSnapshot(request, mapSnapshot);
+      if (latitude != null) {
+        request.fields['latitude'] = latitude.toString();
+      }
+      if (longitude != null) {
+        request.fields['longitude'] = longitude.toString();
+      }
+      if (locationAccuracy != null) {
+        request.fields['location_accuracy'] = locationAccuracy.toString();
+      }
+      if (locationTimestamp != null) {
+        request.fields['location_timestamp'] =
+            locationTimestamp.toUtc().toIso8601String();
+      }
+      if (clientMetadata != null) {
+        request.fields['client_metadata'] = jsonEncode(clientMetadata);
+      }
+      request.files.add(http.MultipartFile.fromBytes(
         'file',
         payload,
         filename: audioFile.path.split(Platform.pathSeparator).last,
         contentType: _audioMediaType(audioFile.path),
-      ),
-    );
+      ));
+      return request;
+    }
 
-    final response = await _sendMultipart(request);
+    final response = await _sendMultipart(uri, buildRequest);
     _log('Status: ${response.statusCode}');
 
     if (response.statusCode != 201) {
@@ -401,43 +409,42 @@ class EmergencyApiService {
     final baseUrl = await ApiClient.getBaseUrl();
     final uri = _endpoint(baseUrl, ApiConfig.audioEmergencyEndpoint);
     _log('POST ${ApiConfig.audioEmergencyEndpoint}');
-    final request = http.MultipartRequest('POST', uri)
-      ..fields['language'] = _validatedLanguage(language)
-      ..fields['source'] = 'flutter'
-      ..headers['Idempotency-Key'] = idempotencyKey;
-    await _addMapSnapshot(request, mapSnapshot);
-
-    if (transcription != null && transcription.trim().isNotEmpty) {
-      request.fields['transcription'] = transcription.trim();
-    }
-    if (latitude != null) {
-      request.fields['latitude'] = latitude.toString();
-    }
-    if (longitude != null) {
-      request.fields['longitude'] = longitude.toString();
-    }
-    if (locationAccuracy != null) {
-      request.fields['location_accuracy'] = locationAccuracy.toString();
-    }
-    if (locationTimestamp != null) {
-      request.fields['location_timestamp'] =
-          locationTimestamp.toUtc().toIso8601String();
-    }
-    if (clientMetadata != null) {
-      request.fields['client_metadata'] = jsonEncode(clientMetadata);
-    }
-
     final payload = audioBytes ?? await audioFile.readAsBytes();
-    request.files.add(
-      http.MultipartFile.fromBytes(
+    Future<http.MultipartRequest> buildRequest() async {
+      final request = http.MultipartRequest('POST', uri)
+        ..fields['language'] = _validatedLanguage(language)
+        ..fields['source'] = 'flutter'
+        ..headers['Idempotency-Key'] = idempotencyKey;
+      await _addMapSnapshot(request, mapSnapshot);
+      if (transcription != null && transcription.trim().isNotEmpty) {
+        request.fields['transcription'] = transcription.trim();
+      }
+      if (latitude != null) {
+        request.fields['latitude'] = latitude.toString();
+      }
+      if (longitude != null) {
+        request.fields['longitude'] = longitude.toString();
+      }
+      if (locationAccuracy != null) {
+        request.fields['location_accuracy'] = locationAccuracy.toString();
+      }
+      if (locationTimestamp != null) {
+        request.fields['location_timestamp'] =
+            locationTimestamp.toUtc().toIso8601String();
+      }
+      if (clientMetadata != null) {
+        request.fields['client_metadata'] = jsonEncode(clientMetadata);
+      }
+      request.files.add(http.MultipartFile.fromBytes(
         'file',
         payload,
         filename: audioFile.path.split(Platform.pathSeparator).last,
         contentType: _audioMediaType(audioFile.path),
-      ),
-    );
+      ));
+      return request;
+    }
 
-    final response = await _sendMultipart(request);
+    final response = await _sendMultipart(uri, buildRequest);
     _log('Status: ${response.statusCode}');
 
     if (response.statusCode != 201) {
@@ -477,11 +484,11 @@ class EmergencyApiService {
     int offset = 0,
   }) async {
     final baseUrl = await ApiClient.getBaseUrl();
-    final uri = Uri.parse(
-      '$baseUrl${ApiConfig.emergencyCallsEndpoint}/?limit=$limit&offset=$offset',
-    );
+    final path =
+        '${ApiConfig.emergencyCallsEndpoint}/?limit=$limit&offset=$offset';
+    final uri = Uri.parse('$baseUrl$path');
     final response = await _request(
-      ApiClient.client.get(uri, headers: {'Accept': 'application/json'}),
+      AuthHttpClient.get(path, timeout: ApiConfig.requestTimeout),
       method: 'GET',
       uri: uri,
     );
@@ -502,12 +509,11 @@ class EmergencyApiService {
 
   Future<EmergencyCall> getEmergencyCall({required String callId}) async {
     final baseUrl = await ApiClient.getBaseUrl();
-    final uri = _endpoint(
-      baseUrl,
-      '${ApiConfig.emergencyCallsEndpoint}/${Uri.encodeComponent(callId)}',
-    );
+    final path =
+        '${ApiConfig.emergencyCallsEndpoint}/${Uri.encodeComponent(callId)}';
+    final uri = _endpoint(baseUrl, path);
     final response = await _request(
-      ApiClient.client.get(uri, headers: {'Accept': 'application/json'}),
+      AuthHttpClient.get(path, timeout: ApiConfig.requestTimeout),
       method: 'GET',
       uri: uri,
     );
@@ -548,7 +554,8 @@ class SarvamTranscription {
       language: json['language'] as String?,
       provider: json['provider'] as String? ?? 'sarvam',
       model: json['model'] as String? ?? 'unknown',
-      timestamp: json['timestamp'] as String? ?? DateTime.now().toUtc().toIso8601String(),
+      timestamp: json['timestamp'] as String? ??
+          DateTime.now().toUtc().toIso8601String(),
       metadata: (json['metadata'] as Map?)?.cast<String, dynamic>() ?? const {},
     );
   }

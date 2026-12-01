@@ -111,6 +111,16 @@ void main() {
     await tester.pump();
     expect(find.text('TrackMe Live Sharing'), findsOneWidget);
     expect(find.text('Start TrackMe'), findsOneWidget);
+    final shareControlRoom = tester.widget<SwitchListTile>(
+      find.widgetWithText(SwitchListTile, 'Share with control room'),
+    );
+    expect(shareControlRoom.value, isFalse);
+    expect(
+      find.text(
+        'When ON, EmergencyIQ control-room operators can see your live location during this session.',
+      ),
+      findsOneWidget,
+    );
   });
 
   test('SettingsService switches locale notifier cleanly', () async {

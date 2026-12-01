@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 
+import 'core/navigation/app_routes.dart';
+import 'core/navigation/auth_gate.dart';
 import 'core/network/api_client.dart';
 import 'core/network/auth_http_client.dart';
 import 'l10n/app_localizations.dart';
 import 'screens/emergency_report_screen.dart';
+import 'screens/terms_privacy_screen.dart';
+import 'services/auth_state_service.dart';
 import 'services/settings_service.dart';
 import 'widgets/app_colors.dart';
 
@@ -11,6 +15,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await ApiClient.init();
   await SettingsService.load();
+  await AuthStateService.initOnce();
   runApp(const EmergencyIqApp());
 }
 
@@ -24,6 +29,7 @@ class EmergencyIqApp extends StatelessWidget {
       builder: (context, locale, _) {
         return MaterialApp(
           navigatorKey: AuthHttpClient.navigatorKey,
+          navigatorObservers: [AppRoutes.observer],
           title: 'EmergencyIQ',
           debugShowCheckedModeBanner: false,
           locale: locale,
@@ -41,7 +47,18 @@ class EmergencyIqApp extends StatelessWidget {
             ),
             useMaterial3: true,
           ),
-          home: const EmergencyReportScreen(),
+          home: const AuthGate(
+            authenticatedChild: EmergencyReportScreen(),
+          ),
+          onGenerateRoute: (settings) {
+            if (settings.name == AppRoutes.termsPrivacy) {
+              return MaterialPageRoute<void>(
+                builder: (_) => const TermsPrivacyScreen(),
+                settings: settings,
+              );
+            }
+            return null;
+          },
         );
       },
     );

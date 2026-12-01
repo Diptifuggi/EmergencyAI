@@ -80,7 +80,11 @@ async def test_e2e_sos_and_trackme_broadcast_and_logout_flow(monkeypatch):
     login_lockout.reset_all()
 
     mock_db = AsyncMock()
-    mock_db.add = MagicMock()
+    def _add(obj):
+        if getattr(obj, "id", None) is None:
+            obj.id = uuid.uuid4()
+
+    mock_db.add = MagicMock(side_effect=_add)
 
     async def _override_get_db():
         yield mock_db
@@ -132,7 +136,25 @@ async def test_e2e_sos_and_trackme_broadcast_and_logout_flow(monkeypatch):
     async def _capture_broadcast(channel, payload):
         broadcast_events.append((channel, payload))
 
-    with patch("app.api.v1.sos.ws_manager.broadcast", side_effect=_capture_broadcast):
+    async def _assign_track_id():
+        session = mock_db.add.call_args.args[0]
+        if getattr(session, "id", None) is None:
+            session.id = uuid.uuid4()
+
+    mock_db.flush.side_effect = _assign_track_id
+
+    with (
+        patch("app.api.v1.sos.ws_manager.broadcast", side_effect=_capture_broadcast),
+        patch(
+            "app.api.v1.track.UserDataService.has_location_consent",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+        patch(
+            "app.api.v1.track.UserDataService.update_last_location",
+            new_callable=AsyncMock,
+        ),
+    ):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
             # 1. Citizen triggers Fire Service SOS
             sos_id = str(uuid.uuid4())
@@ -154,6 +176,19 @@ async def test_e2e_sos_and_trackme_broadcast_and_logout_flow(monkeypatch):
             assert r_sos.status_code == 201
             assert any(ch == "operator" and p.get("event") == "sos.created" for ch, p in broadcast_events)
 
+            # A real citizen access token can start TrackMe.
+            r_track = await ac.post(
+                "/api/v1/track/start",
+                headers={"Authorization": f"Bearer {cit_token}"},
+                json={
+                    "duration_hours": 1,
+                    "share_with_control_room": False,
+                    "latitude": 23.0225,
+                    "longitude": 72.5714,
+                },
+            )
+            assert r_track.status_code == 201
+
             # 2. Operator acknowledges SOS -> broadcasts sos.updated
             mock_db.get.return_value = SimpleNamespace(
                 id=uuid.UUID(sos_id),
@@ -172,6 +207,13 @@ async def test_e2e_sos_and_trackme_broadcast_and_logout_flow(monkeypatch):
             )
             assert r_ack.status_code == 200
             assert any(ch == "operator" and p.get("event") == "sos.updated" for ch, p in broadcast_events)
+
+            r_cancel = await ac.post(
+                f"/api/v1/sos/{sos_id}/cancel",
+                headers={"Authorization": f"Bearer {cit_token}"},
+                json={"reason": "User cancelled"},
+            )
+            assert r_cancel.status_code == 200
 
             # 3. Citizen logs out -> refresh token revoked -> subsequent refresh rejected 401
             stored = SimpleNamespace(

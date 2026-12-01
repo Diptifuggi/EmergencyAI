@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../l10n/app_localizations.dart';
+import '../core/validation/profile_validators.dart';
 import '../services/auth_storage_service.dart';
 import '../services/home_feature_api_service.dart';
 import '../widgets/app_colors.dart';
@@ -21,8 +22,6 @@ class _EContactScreenState extends State<EContactScreen> {
   String? _profileGuardianRelation;
   String? _profileAltPhone;
 
-  static final RegExp _indianPhoneRegex = RegExp(r'^(\+91|91|0)?([6-9]\d{9})$');
-
   @override
   void initState() {
     super.initState();
@@ -41,7 +40,8 @@ class _EContactScreenState extends State<EContactScreen> {
       setState(() {
         _contacts = list;
         _profileGuardianPhone = profile?['guardian_phone']?.toString();
-        _profileGuardianRelation = profile?['guardian_relation']?.toString() ?? 'Guardian';
+        _profileGuardianRelation =
+            profile?['guardian_relation']?.toString() ?? 'Guardian';
         _profileAltPhone = profile?['alternate_phone']?.toString();
         _loading = false;
       });
@@ -55,10 +55,7 @@ class _EContactScreenState extends State<EContactScreen> {
   }
 
   String? _normalizePhone(String input) {
-    final cleaned = input.trim().replaceAll(' ', '').replaceAll('-', '');
-    final m = _indianPhoneRegex.firstMatch(cleaned);
-    if (m == null) return null;
-    return '+91${m.group(2)}';
+    return ProfileValidators.normalizeIndianPhone(input);
   }
 
   bool _hasPhone(String? phone) {
@@ -77,8 +74,11 @@ class _EContactScreenState extends State<EContactScreen> {
     }
 
     final nameCtrl = TextEditingController(text: existing?['name'] ?? '');
-    final phoneCtrl = TextEditingController(text: existing?['phone'] ?? '+91');
-    final relCtrl = TextEditingController(text: existing?['relation'] ?? 'Family');
+    final phoneCtrl = TextEditingController(
+      text: ProfileValidators.phoneInputValue(existing?['phone']?.toString()),
+    );
+    final relCtrl =
+        TextEditingController(text: existing?['relation'] ?? 'Family');
     bool notifyOnSos = existing?['notify_on_sos'] ?? true;
     bool isPrimary = existing?['is_primary'] ?? false;
     final formKey = GlobalKey<FormState>();
@@ -97,28 +97,26 @@ class _EContactScreenState extends State<EContactScreen> {
                   TextFormField(
                     controller: nameCtrl,
                     decoration: const InputDecoration(labelText: 'Name'),
-                    validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+                    validator: (v) =>
+                        (v == null || v.trim().isEmpty) ? 'Required' : null,
                   ),
                   const SizedBox(height: 8),
                   TextFormField(
                     controller: phoneCtrl,
                     keyboardType: TextInputType.phone,
                     decoration: const InputDecoration(
-                      labelText: 'Phone (+91 default)',
-                      hintText: '+919876543210',
+                      labelText: 'Phone',
+                      prefixText: '+91 ',
                     ),
-                    validator: (v) {
-                      if (v == null || _normalizePhone(v) == null) {
-                        return 'Enter valid 10-digit Indian phone number';
-                      }
-                      return null;
-                    },
+                    inputFormatters: ProfileValidators.phoneInputFormatters,
+                    validator: (v) => ProfileValidators.validateIndianPhone(v),
                   ),
                   const SizedBox(height: 8),
                   TextFormField(
                     controller: relCtrl,
                     decoration: const InputDecoration(labelText: 'Relation'),
-                    validator: (v) => (v == null || v.trim().isEmpty) ? 'Required' : null,
+                    validator: (v) =>
+                        (v == null || v.trim().isEmpty) ? 'Required' : null,
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -155,12 +153,14 @@ class _EContactScreenState extends State<EContactScreen> {
                   if (existing == null) {
                     await HomeFeatureApiService.createEmergencyContact(payload);
                   } else {
-                    await HomeFeatureApiService.updateEmergencyContact(existing['id'], payload);
+                    await HomeFeatureApiService.updateEmergencyContact(
+                        existing['id'], payload);
                   }
                   if (ctx.mounted) Navigator.of(ctx).pop(true);
                 } catch (e) {
                   if (ctx.mounted) {
-                    ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content: Text(e.toString())));
+                    ScaffoldMessenger.of(ctx)
+                        .showSnackBar(SnackBar(content: Text(e.toString())));
                   }
                 }
               },
@@ -176,7 +176,8 @@ class _EContactScreenState extends State<EContactScreen> {
     }
   }
 
-  Future<void> _quickAddSuggestion(String name, String phone, String relation) async {
+  Future<void> _quickAddSuggestion(
+      String name, String phone, String relation) async {
     final norm = _normalizePhone(phone);
     if (norm == null) return;
     try {
@@ -190,7 +191,8 @@ class _EContactScreenState extends State<EContactScreen> {
       await _loadData();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
       }
     }
   }
@@ -201,7 +203,8 @@ class _EContactScreenState extends State<EContactScreen> {
       await _loadData();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
       }
     }
   }
@@ -240,7 +243,8 @@ class _EContactScreenState extends State<EContactScreen> {
                     children: [
                       Text(_error!),
                       const SizedBox(height: 12),
-                      ElevatedButton(onPressed: _loadData, child: const Text('Retry')),
+                      ElevatedButton(
+                          onPressed: _loadData, child: const Text('Retry')),
                     ],
                   ),
                 )
@@ -259,12 +263,14 @@ class _EContactScreenState extends State<EContactScreen> {
                               children: [
                                 Text(
                                   l10n.eContactSuggestionTitle,
-                                  style: const TextStyle(fontWeight: FontWeight.bold),
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.bold),
                                 ),
                                 if (showGuardianSuggest)
                                   ListTile(
                                     contentPadding: EdgeInsets.zero,
-                                    title: Text('$_profileGuardianRelation ($_profileGuardianPhone)'),
+                                    title: Text(
+                                        '$_profileGuardianRelation ($_profileGuardianPhone)'),
                                     trailing: TextButton(
                                       onPressed: () => _quickAddSuggestion(
                                         _profileGuardianRelation ?? 'Guardian',
@@ -277,7 +283,8 @@ class _EContactScreenState extends State<EContactScreen> {
                                 if (showAltSuggest)
                                   ListTile(
                                     contentPadding: EdgeInsets.zero,
-                                    title: Text('Alternate ($_profileAltPhone)'),
+                                    title:
+                                        Text('Alternate ($_profileAltPhone)'),
                                     trailing: TextButton(
                                       onPressed: () => _quickAddSuggestion(
                                         'Alternate Contact',
@@ -305,10 +312,13 @@ class _EContactScreenState extends State<EContactScreen> {
                             margin: const EdgeInsets.only(bottom: 10),
                             child: ListTile(
                               leading: CircleAvatar(
-                                backgroundColor: isPrimary ? AppColors.primary : Colors.grey.shade300,
+                                backgroundColor: isPrimary
+                                    ? AppColors.primary
+                                    : Colors.grey.shade300,
                                 child: Icon(
                                   Icons.person,
-                                  color: isPrimary ? Colors.white : Colors.black87,
+                                  color:
+                                      isPrimary ? Colors.white : Colors.black87,
                                 ),
                               ),
                               title: Row(
@@ -316,32 +326,42 @@ class _EContactScreenState extends State<EContactScreen> {
                                   Expanded(
                                     child: Text(
                                       c['name'] ?? '',
-                                      style: const TextStyle(fontWeight: FontWeight.w600),
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w600),
                                     ),
                                   ),
                                   if (isPrimary)
                                     Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 2),
                                       decoration: BoxDecoration(
-                                        color: AppColors.primary.withValues(alpha: 0.15),
+                                        color: AppColors.primary
+                                            .withValues(alpha: 0.15),
                                         borderRadius: BorderRadius.circular(12),
                                       ),
                                       child: const Text(
                                         'PRIMARY',
-                                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppColors.primary),
+                                        style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                            color: AppColors.primary),
                                       ),
                                     ),
                                 ],
                               ),
-                              subtitle: Text('${c['phone']} • ${c['relation']}'),
+                              subtitle:
+                                  Text('${c['phone']} • ${c['relation']}'),
                               trailing: PopupMenuButton<String>(
                                 onSelected: (val) {
-                                  if (val == 'edit') _openFormDialog(existing: c);
+                                  if (val == 'edit')
+                                    _openFormDialog(existing: c);
                                   if (val == 'delete') _deleteContact(c['id']);
                                 },
                                 itemBuilder: (_) => const [
-                                  PopupMenuItem(value: 'edit', child: Text('Edit')),
-                                  PopupMenuItem(value: 'delete', child: Text('Delete')),
+                                  PopupMenuItem(
+                                      value: 'edit', child: Text('Edit')),
+                                  PopupMenuItem(
+                                      value: 'delete', child: Text('Delete')),
                                 ],
                               ),
                             ),

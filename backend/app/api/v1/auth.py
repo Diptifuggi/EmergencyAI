@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,7 @@ from ...core.config import settings
 from ...core.database import get_db
 from ...core.dependencies import get_current_user
 from ...core.encryption import encrypt_field
+from ...core.logger import get_logger
 from ...core.rate_limit import login_lockout, sos_rate_limiter
 from ...core.security import (
     create_access_token,
@@ -20,21 +21,38 @@ from ...core.security import (
     decode_token,
     hash_password,
     hash_token,
+    validate_password_length,
     validate_password_policy,
     verify_password,
 )
 from ...models.auth_token import RefreshToken
+from ...models.user_data import UserConsent, UserSettings
 from ...models.user_profile import UserProfile
 from ...schemas.sos import normalize_indian_phone
-from ...schemas.v1 import ChangePasswordRequest, RegisterRequest, TokenResponse, UserOut
+from ...schemas.v1 import (
+    ChangePasswordRequest,
+    DeviceMetadata,
+    RegisterRequest,
+    TokenResponse,
+    UserOut,
+)
 from ...services.auth_service import AuthService
+from ...services.user_data_service import UserDataService
 
 router = APIRouter()
+logger = get_logger("app.api.v1.auth")
 
 
 class LoginRequest(BaseModel):
     email: str
-    password: str
+    password: str = Field(..., min_length=8)
+    device_metadata: Optional[DeviceMetadata] = None
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_length(cls, value: str) -> str:
+        validate_password_length(value)
+        return value
 
 
 class RefreshRequest(BaseModel):
@@ -92,6 +110,8 @@ async def login(
 
     login_lockout.reset_key(email_key)
     login_lockout.reset_key(ip_key)
+    if payload.device_metadata is not None:
+        await UserDataService.upsert_device(db, user.id, payload.device_metadata)
     return await _issue_token_pair(db, str(user.id), user.role_name)
 
 
@@ -112,31 +132,113 @@ async def register(
     try:
         validate_password_policy(payload.password)
     except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
-
-    if await AuthService.get_user_by_email(db, str(payload.email)):
-        raise HTTPException(status_code=409, detail="Email already exists")
-    if await AuthService.get_user_by_username(db, payload.username):
-        raise HTTPException(status_code=409, detail="Username already exists")
-
-    phone = normalize_indian_phone(payload.phone) if payload.phone else None
-    alt_phone = normalize_indian_phone(payload.alternate_phone) if payload.alternate_phone else None
-    g_phone = normalize_indian_phone(payload.guardian_phone) if payload.guardian_phone else None
-
-    if phone:
-        existing_phone = (
-            await db.execute(select(UserProfile.id).where(UserProfile.phone == phone))
-        ).scalar_one_or_none()
-        if existing_phone:
-            raise HTTPException(status_code=409, detail="Phone number already registered")
-
-    has_allergies = bool(payload.allergies and payload.allergies.strip())
-    has_history = bool(payload.medical_history and payload.medical_history.strip())
-    if (has_allergies or has_history) and not payload.medical_consent:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Medical consent is required to save allergies or medical history",
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "validation_error",
+                "message": "Registration data is invalid.",
+                "fields": [{"field": "password", "message": str(exc)}],
+            },
         )
+
+    try:
+        if settings.ENFORCE_TERMS and (
+            payload.terms_accepted is not True
+            or payload.terms_version != settings.TERMS_VERSION
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": "terms_consent_required",
+                    "message": "Accept the current Terms and Privacy Notice to register.",
+                    "fields": [{
+                        "field": "terms_accepted",
+                        "message": "Accept the current Terms and Privacy Notice to register.",
+                    }],
+                },
+            )
+        if payload.terms_accepted and payload.terms_version not in (
+            None,
+            settings.TERMS_VERSION,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": "terms_version_mismatch",
+                    "message": "The Terms and Privacy Notice version is out of date.",
+                    "fields": [{
+                        "field": "terms_version",
+                        "message": "The Terms and Privacy Notice version is out of date.",
+                    }],
+                },
+            )
+        if await AuthService.get_user_by_email(db, str(payload.email)):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "duplicate_email",
+                    "message": "This email is already registered.",
+                    "fields": [{"field": "email", "message": "This email is already registered."}],
+                },
+            )
+        if await AuthService.get_user_by_username(db, payload.username):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "duplicate_username",
+                    "message": "This name is already associated with an account.",
+                    "fields": [{"field": "full_name", "message": "This name is already associated with an account."}],
+                },
+            )
+
+        phone = normalize_indian_phone(payload.phone) if payload.phone else None
+        alt_phone = normalize_indian_phone(payload.alternate_phone) if payload.alternate_phone else None
+        g_phone = normalize_indian_phone(payload.guardian_phone) if payload.guardian_phone else None
+
+        if phone:
+            existing_phone = (
+                await db.execute(select(UserProfile.id).where(UserProfile.phone == phone))
+            ).scalar_one_or_none()
+            if existing_phone:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "duplicate_phone",
+                        "message": "This phone number is already registered.",
+                        "fields": [{"field": "phone", "message": "This phone number is already registered."}],
+                    },
+                )
+
+        has_allergies = bool(payload.allergies and payload.allergies.strip())
+        has_history = bool(payload.medical_history and payload.medical_history.strip())
+        if (has_allergies or has_history) and not payload.medical_consent:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "code": "consent_required",
+                    "message": "Consent is required to save medical details.",
+                    "fields": [{
+                        "field": "medical_consent",
+                        "message": "Consent is required to save medical details.",
+                    }],
+                },
+            )
+    except HTTPException:
+        raise
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        logger.exception("Registration database lookup failed")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="User registration is temporarily unavailable",
+        ) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("Unexpected registration lookup failure")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="User registration failed",
+        ) from exc
 
     try:
         # Public registration always assigns citizen role "User"
@@ -163,7 +265,43 @@ async def register(
             medical_consent_at=datetime.now(timezone.utc) if payload.medical_consent else None,
             profile_completed=bool(payload.full_name and phone),
         )
-        db.add(profile)
+        created_at = datetime.now(timezone.utc)
+        settings_row = UserSettings(
+            user_id=user.id,
+            live_location_during_sos=payload.location_consent,
+        )
+        db.add_all(
+            [
+                profile,
+                settings_row,
+                UserConsent(
+                    user_id=user.id,
+                    consent_type="medical_sharing",
+                    version=settings.TERMS_VERSION,
+                    accepted=payload.medical_consent,
+                    accepted_at=created_at,
+                ),
+                UserConsent(
+                    user_id=user.id,
+                    consent_type="location",
+                    version=settings.TERMS_VERSION,
+                    accepted=payload.location_consent,
+                    accepted_at=created_at,
+                ),
+            ]
+        )
+        if payload.terms_accepted is not None:
+            db.add(
+                UserConsent(
+                    user_id=user.id,
+                    consent_type="terms",
+                    version=payload.terms_version or settings.TERMS_VERSION,
+                    accepted=payload.terms_accepted,
+                    accepted_at=created_at,
+                )
+            )
+        if payload.device_metadata is not None:
+            await UserDataService.upsert_device(db, user.id, payload.device_metadata)
         await db.commit()
         await db.refresh(user)
     except HTTPException:
@@ -176,9 +314,17 @@ async def register(
         ) from exc
     except SQLAlchemyError as exc:
         await db.rollback()
+        logger.exception("Registration database operation failed")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="User registration is temporarily unavailable",
+        ) from exc
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("Unexpected registration failure")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="User registration failed",
         ) from exc
 
     return AuthService.user_to_schema(user)

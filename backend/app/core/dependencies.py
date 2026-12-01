@@ -11,6 +11,10 @@ OPERATOR_ROLES = {"operator", "supervisor", "admin"}
 ADMIN_ROLES = {"admin"}
 
 
+class MissingAuthorizationError(Exception):
+    pass
+
+
 async def get_current_user(
     token: Optional[str] = None,
     authorization: Optional[str] = Header(None, alias="Authorization"),
@@ -28,11 +32,7 @@ async def get_current_user(
             raw_token = authorization.strip()
 
     if not raw_token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+        raise MissingAuthorizationError
 
     try:
         payload = decode_token(raw_token)

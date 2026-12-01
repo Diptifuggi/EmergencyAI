@@ -18,6 +18,7 @@ from . import (
     track,
     public_track,
     location,
+    user_data,
 )
 
 api_router = APIRouter()
@@ -39,4 +40,5 @@ api_router.include_router(sos.router, prefix="/sos", tags=["sos"])
 api_router.include_router(track.router, prefix="/track", tags=["track"])
 api_router.include_router(public_track.router, prefix="/public", tags=["public"])
 api_router.include_router(location.router, prefix="/location", tags=["location"])
+api_router.include_router(user_data.router, prefix="/users", tags=["user-data"])
 

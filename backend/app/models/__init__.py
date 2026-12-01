@@ -16,6 +16,7 @@ from .emergency_contact import EmergencyContact
 from .user_notification import UserNotification
 from .track_session import TrackSession, TrackPoint, TrackSessionStatus
 from .auth_token import RefreshToken, AuditLog
+from .user_data import UserDevice, UserSettings, UserConsent, UserLastLocation, ProfileAccessLog
 
 __all__ = [
     "EmergencyCall",
@@ -38,4 +39,9 @@ __all__ = [
     "TrackSessionStatus",
     "RefreshToken",
     "AuditLog",
+    "UserDevice",
+    "UserSettings",
+    "UserConsent",
+    "UserLastLocation",
+    "ProfileAccessLog",
 ]

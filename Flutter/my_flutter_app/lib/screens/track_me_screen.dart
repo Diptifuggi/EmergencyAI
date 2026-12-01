@@ -4,10 +4,14 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/navigation/app_routes.dart';
 import '../l10n/app_localizations.dart';
+import '../services/auth_storage_service.dart';
+import '../services/home_feature_api_service.dart';
 import '../services/sos_location_service.dart';
 import '../services/track_me_service.dart';
 import '../widgets/app_colors.dart';
+import 'login_screen.dart';
 
 class TrackMeScreen extends StatefulWidget {
   const TrackMeScreen({super.key});
@@ -23,6 +27,8 @@ class _TrackMeScreenState extends State<TrackMeScreen> {
   bool _starting = false;
   bool _stopping = false;
   bool _locationOff = false;
+  bool _gpsEnabled = true;
+  LocationPermission _locationPermission = LocationPermission.denied;
 
   @override
   void initState() {
@@ -36,6 +42,8 @@ class _TrackMeScreenState extends State<TrackMeScreen> {
     final enabled = await Geolocator.isLocationServiceEnabled();
     if (mounted) {
       setState(() {
+        _gpsEnabled = enabled;
+        _locationPermission = perm;
         _locationOff = !enabled ||
             perm == LocationPermission.denied ||
             perm == LocationPermission.deniedForever;
@@ -54,6 +62,21 @@ class _TrackMeScreenState extends State<TrackMeScreen> {
   Future<void> _startSession() async {
     setState(() => _starting = true);
     try {
+      if (!await AuthStorageService.isLoggedIn()) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Please sign in to start TrackMe.')),
+          );
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              settings: const RouteSettings(name: AppRoutes.login),
+              builder: (_) => const LoginScreen(),
+            ),
+          );
+        }
+        return;
+      }
+
       try {
         await Permission.notification.request();
       } catch (_) {}
@@ -62,8 +85,15 @@ class _TrackMeScreenState extends State<TrackMeScreen> {
       if (fix.latitude == null || fix.longitude == null) {
         await _checkLocationStatus();
         if (mounted) {
+          final reason = !_gpsEnabled
+              ? 'Turn on GPS to start TrackMe.'
+              : _locationPermission == LocationPermission.deniedForever
+                  ? 'Allow location access in Settings to start TrackMe.'
+                  : _locationPermission == LocationPermission.denied
+                      ? 'Allow location permission to start TrackMe.'
+                      : 'Unable to get your location. Please try again.';
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(AppLocalizations.of(context)!.locationOffTapToEnable)),
+            SnackBar(content: Text(reason)),
           );
         }
         setState(() => _starting = false);
@@ -86,9 +116,14 @@ class _TrackMeScreenState extends State<TrackMeScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+        final message = e is TrackMeApiException
+            ? e.message
+            : 'TrackMe could not start. Please try again.';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
         setState(() => _starting = false);
       }
+    } finally {
+      if (mounted && _starting) setState(() => _starting = false);
     }
   }
 
@@ -183,7 +218,7 @@ class _TrackMeScreenState extends State<TrackMeScreen> {
                               contentPadding: EdgeInsets.zero,
                               title: const Text('Share with control room'),
                               subtitle: const Text(
-                                'Allow EmergencyIQ operators to view this live session on the dispatch map',
+                                'When ON, EmergencyIQ control-room operators can see your live location during this session.',
                                 style: TextStyle(fontSize: 12),
                               ),
                               value: _shareWithControlRoom,

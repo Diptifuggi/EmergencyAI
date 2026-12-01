@@ -46,6 +46,7 @@ from ...schemas.sos import (
 )
 from ...schemas.v1 import UserOut
 from ...services.emergency_service_directory import SERVICE_DIRECTORY
+from ...services.user_data_service import UserDataService
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +191,15 @@ async def create_sos(
             recorded_at=now,
         )
         db.add(loc_update)
+        await UserDataService.update_last_location(
+            db,
+            current_user.id,
+            payload.latitude,
+            payload.longitude,
+            payload.accuracy_m,
+            "sos",
+            now,
+        )
 
     # Record initial creation event
     creation_event = SOSEvent(
@@ -256,6 +266,15 @@ async def update_sos_location(
         recorded_at=recorded_at,
     )
     db.add(loc_update)
+    await UserDataService.update_last_location(
+        db,
+        current_user.id,
+        payload.latitude,
+        payload.longitude,
+        payload.accuracy_m,
+        "sos",
+        recorded_at,
+    )
 
     alert.latitude = payload.latitude
     alert.longitude = payload.longitude

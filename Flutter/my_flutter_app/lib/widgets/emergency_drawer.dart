@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -108,9 +109,15 @@ class _EmergencyDrawerState extends State<EmergencyDrawer> {
     }
     await AuthStorageService.clearAuth();
     if (!mounted) return;
+    if (kDebugMode) {
+      debugPrint('[AuthRedirect] Redirecting to LoginScreen: user initiated logout');
+    }
     Navigator.of(context).pop(); // Close drawer
     Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      MaterialPageRoute(
+        settings: const RouteSettings(name: '/login'),
+        builder: (_) => const LoginScreen(),
+      ),
     );
   }
 

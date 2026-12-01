@@ -29,7 +29,7 @@ def upgrade() -> None:
             sa.Column(
                 "user_id",
                 postgresql.UUID(as_uuid=True),
-                sa.ForeignKey("users.id", ondelete="CASCADE"),
+                sa.ForeignKey("users.id"),
                 nullable=False,
             ),
             sa.Column("token_hash", sa.String(length=128), nullable=False, unique=True),

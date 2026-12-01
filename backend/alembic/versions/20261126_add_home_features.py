@@ -1,4 +1,4 @@
-"""Add service_category to sos_alerts and emergency_contacts, user_notifications, track_sessions, track_points.
+"""Add SOS categories and home/TrackMe tables.
 
 Revision ID: 20261126_home_features
 Revises: 20261124_sos_and_profiles
@@ -59,7 +59,7 @@ def upgrade() -> None:
             sa.Column(
                 "user_id",
                 postgresql.UUID(as_uuid=True),
-                sa.ForeignKey("users.id", ondelete="CASCADE"),
+                sa.ForeignKey("users.id"),
                 nullable=False,
             ),
             sa.Column("name", sa.String(length=255), nullable=False),
@@ -90,18 +90,18 @@ def upgrade() -> None:
             sa.Column(
                 "user_id",
                 postgresql.UUID(as_uuid=True),
-                sa.ForeignKey("users.id", ondelete="CASCADE"),
+                sa.ForeignKey("users.id"),
                 nullable=False,
             ),
             sa.Column(
-                "alert_id",
+                "related_alert_id",
                 postgresql.UUID(as_uuid=True),
                 sa.ForeignKey("sos_alerts.id", ondelete="SET NULL"),
                 nullable=True,
             ),
-            sa.Column("notification_type", sa.String(length=50), nullable=False),
+            sa.Column("type", sa.String(length=50), nullable=False),
             sa.Column("title", sa.String(length=255), nullable=False),
-            sa.Column("message", sa.Text(), nullable=False),
+            sa.Column("body", sa.Text(), nullable=False),
             sa.Column("is_read", sa.Boolean(), nullable=False, server_default="false"),
             sa.Column(
                 "created_at",
@@ -110,10 +110,11 @@ def upgrade() -> None:
                 nullable=False,
             ),
         )
-        op.create_index("ix_user_notifications_user_id", "user_notifications", ["user_id"])
-        op.create_index("ix_user_notifications_alert_id", "user_notifications", ["alert_id"])
-        op.create_index("ix_user_notifications_is_read", "user_notifications", ["is_read"])
-        op.create_index("ix_user_notifications_created_at", "user_notifications", ["created_at"])
+        op.create_index(
+            "ix_user_notifications_user_id_is_read",
+            "user_notifications",
+            ["user_id", "is_read"],
+        )
 
     # 4. track_sessions
     if "track_sessions" not in existing_tables:
@@ -123,7 +124,7 @@ def upgrade() -> None:
             sa.Column(
                 "user_id",
                 postgresql.UUID(as_uuid=True),
-                sa.ForeignKey("users.id", ondelete="CASCADE"),
+                sa.ForeignKey("users.id"),
                 nullable=False,
             ),
             sa.Column("share_token", sa.String(length=128), nullable=False, unique=True),
@@ -141,17 +142,35 @@ def upgrade() -> None:
                 nullable=False,
             ),
             sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
-            sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("stopped_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column(
+                "linked_alert_id",
+                postgresql.UUID(as_uuid=True),
+                sa.ForeignKey("sos_alerts.id", ondelete="SET NULL"),
+                nullable=True,
+            ),
+            sa.Column(
+                "share_with_control_room",
+                sa.Boolean(),
+                nullable=False,
+                server_default="false",
+            ),
             sa.Column(
                 "created_at",
                 sa.DateTime(timezone=True),
                 server_default=sa.func.now(),
                 nullable=False,
             ),
+            sa.CheckConstraint(
+                "status IN ('active', 'stopped', 'expired')",
+                name="ck_track_sessions_status",
+            ),
         )
-        op.create_index("ix_track_sessions_user_id", "track_sessions", ["user_id"])
-        op.create_index("ix_track_sessions_share_token", "track_sessions", ["share_token"], unique=True)
-        op.create_index("ix_track_sessions_status", "track_sessions", ["status"])
+        op.create_index(
+            "ix_track_sessions_user_id_status",
+            "track_sessions",
+            ["user_id", "status"],
+        )
         op.create_index("ix_track_sessions_expires_at", "track_sessions", ["expires_at"])
 
     # 5. track_points
@@ -169,15 +188,30 @@ def upgrade() -> None:
             sa.Column("longitude", sa.Float(), nullable=False),
             sa.Column("accuracy_m", sa.Float(), nullable=True),
             sa.Column("battery_pct", sa.Integer(), nullable=True),
+            sa.Column("client_point_id", sa.String(length=64), nullable=True),
             sa.Column(
                 "recorded_at",
                 sa.DateTime(timezone=True),
                 server_default=sa.func.now(),
                 nullable=False,
             ),
+            sa.Column(
+                "received_at",
+                sa.DateTime(timezone=True),
+                server_default=sa.func.now(),
+                nullable=False,
+            ),
+            sa.UniqueConstraint(
+                "session_id",
+                "client_point_id",
+                name="uq_track_point_client_id",
+            ),
         )
-        op.create_index("ix_track_points_session_id", "track_points", ["session_id"])
-        op.create_index("ix_track_points_recorded_at", "track_points", ["recorded_at"])
+        op.create_index(
+            "ix_track_points_session_id_recorded_at",
+            "track_points",
+            ["session_id", "recorded_at"],
+        )
 
 
 def downgrade() -> None:

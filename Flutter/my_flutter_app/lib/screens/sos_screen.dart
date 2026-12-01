@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../services/settings_service.dart';
+import '../services/auth_storage_service.dart';
+import '../services/home_feature_api_service.dart';
 import '../services/sos_location_service.dart';
 import '../services/sos_queue_service.dart';
+import 'login_screen.dart';
 
 class SosScreen extends StatefulWidget {
   final String serviceCategory;
@@ -20,7 +24,8 @@ class SosScreen extends StatefulWidget {
   State<SosScreen> createState() => _SosScreenState();
 }
 
-class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMixin {
+class _SosScreenState extends State<SosScreen>
+    with SingleTickerProviderStateMixin {
   final SosQueueService _queueService = SosQueueService();
 
   // Active state
@@ -83,7 +88,8 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
     _holdProgress = 0.0;
 
     const tickInterval = Duration(milliseconds: 50);
-    final totalTicks = holdDuration.inMilliseconds / tickInterval.inMilliseconds;
+    final totalTicks =
+        holdDuration.inMilliseconds / tickInterval.inMilliseconds;
     var currentTick = 0;
 
     HapticFeedback.mediumImpact();
@@ -166,7 +172,8 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
     });
 
     // Capture location in parallel without blocking
-    final locationFix = await SosLocationService.captureLocation(promptIfDenied: false);
+    final locationFix =
+        await SosLocationService.captureLocation(promptIfDenied: false);
     await _queueService.enqueueSos(
       alertType: 'silent_sos',
       serviceCategory: widget.serviceCategory,
@@ -182,7 +189,8 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
 
   Future<void> _dispatchSos(String trigger) async {
     // Capture location order: last known position first (instant), then high accuracy
-    final locationFix = await SosLocationService.captureLocation(promptIfDenied: true);
+    final locationFix =
+        await SosLocationService.captureLocation(promptIfDenied: true);
 
     await _queueService.enqueueSos(
       alertType: trigger,
@@ -193,15 +201,77 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
   }
 
   Future<void> _cancelActiveSos() async {
-    final success = await _queueService.cancelActiveAlert(reason: 'Cancelled by user');
+    final success =
+        await _queueService.cancelActiveAlert(reason: 'Cancelled by user');
+    final alert = _queueService.currentActiveAlert;
+    final message = success
+        ? (alert?.cancelledBeforeSend == true
+            ? 'Cancelled before it was sent'
+            : 'SOS cancelled')
+        : (alert?.cancelPending == true
+            ? (alert?.failureReason?.contains('sign in again') == true
+                ? 'Please sign in again. The cancel request remains queued.'
+                : 'Cancel request will be sent when you are online.')
+            : 'The SOS could not be cancelled. ${alert?.failureReason ?? ''}'
+                .trim());
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(success ? 'SOS cancelled' : 'Failed to cancel SOS')),
+        SnackBar(content: Text(message)),
       );
       if (_isSilentSosActive) {
         setState(() => _isSilentSosActive = false);
       }
     }
+  }
+
+  Future<void> _callNumber(String number) async {
+    final opened = await launchUrl(
+      Uri(scheme: 'tel', path: number),
+      mode: LaunchMode.externalApplication,
+    );
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to open the phone dialer.')),
+      );
+    }
+  }
+
+  Future<void> _callEmergencyContact() async {
+    String? phone;
+    try {
+      final contacts = await HomeFeatureApiService.listEmergencyContacts();
+      if (contacts.isNotEmpty) {
+        final primary =
+            contacts.where((contact) => contact['is_primary'] == true);
+        phone = (primary.isNotEmpty ? primary.first : contacts.first)['phone']
+            ?.toString();
+      }
+    } catch (_) {
+      final profile = await AuthStorageService.getUserProfile();
+      phone = profile?['guardian_phone']?.toString();
+    }
+    if (phone == null || phone.trim().isEmpty) {
+      final profile = await AuthStorageService.getUserProfile();
+      phone = profile?['guardian_phone']?.toString();
+    }
+    if (phone == null || phone.trim().isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No emergency contact is available.')),
+        );
+      }
+      return;
+    }
+    await _callNumber(phone);
+  }
+
+  Future<void> _signIn() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        settings: const RouteSettings(name: '/login'),
+        builder: (_) => const LoginScreen(),
+      ),
+    );
   }
 
   @override
@@ -212,13 +282,16 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Emergency Triggers', style: TextStyle(fontWeight: FontWeight.bold)),
+        title: const Text('Emergency Triggers',
+            style: TextStyle(fontWeight: FontWeight.bold)),
         backgroundColor: Colors.grey.shade900,
         foregroundColor: Colors.white,
       ),
       backgroundColor: Colors.grey.shade900,
       body: SafeArea(
-        child: _inCancelCountdown ? _buildCancelCountdownUI() : _buildTriggerButtonsUI(),
+        child: _inCancelCountdown
+            ? _buildCancelCountdownUI()
+            : _buildTriggerButtonsUI(),
       ),
     );
   }
@@ -231,8 +304,12 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             const Text(
-              'DISPATCHING SOS IN',
-              style: TextStyle(color: Colors.redAccent, fontSize: 18, fontWeight: FontWeight.bold, letterSpacing: 1.5),
+              'SENDING SOS IN',
+              style: TextStyle(
+                  color: Colors.redAccent,
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 1.5),
             ),
             const SizedBox(height: 24),
             Container(
@@ -245,7 +322,10 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
               child: Center(
                 child: Text(
                   '$_cancelCountdownSeconds',
-                  style: const TextStyle(color: Colors.white, fontSize: 64, fontWeight: FontWeight.bold),
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 64,
+                      fontWeight: FontWeight.bold),
                 ),
               ),
             ),
@@ -258,12 +338,15 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
             const SizedBox(height: 36),
             ElevatedButton.icon(
               icon: const Icon(Icons.cancel, size: 28),
-              label: const Text('CANCEL SOS', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              label: const Text('CANCEL SOS',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.white,
                 foregroundColor: Colors.red.shade900,
-                padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 18),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 40, vertical: 18),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(30)),
               ),
               onPressed: _abortCountdown,
             ),
@@ -287,7 +370,8 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
           // 1. SOS Button (Hold 2s)
           _buildHoldButton(
             title: 'SOS EMERGENCY',
-            subtitle: 'Hold for 2s • 5s cancel countdown • Sirens & Dispatch',
+            subtitle:
+                'Hold for 2s • 5s cancel countdown • Alert sent to control room operators',
             color: Colors.red.shade700,
             icon: Icons.emergency,
             triggerName: 'sos',
@@ -317,7 +401,8 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
                         color: Colors.deepPurple.shade800,
                         shape: BoxShape.circle,
                       ),
-                      child: const Icon(Icons.volume_off, color: Colors.purpleAccent, size: 28),
+                      child: const Icon(Icons.volume_off,
+                          color: Colors.purpleAccent, size: 28),
                     ),
                     const SizedBox(width: 16),
                     Expanded(
@@ -326,12 +411,16 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
                         children: const [
                           Text(
                             'SILENT SOS',
-                            style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold),
                           ),
                           SizedBox(height: 4),
                           Text(
                             'No sound, no flash • Light haptic only • Instant discreet alert',
-                            style: TextStyle(color: Colors.purpleAccent, fontSize: 12),
+                            style: TextStyle(
+                                color: Colors.purpleAccent, fontSize: 12),
                           ),
                         ],
                       ),
@@ -363,6 +452,12 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
               textAlign: TextAlign.center,
               style: TextStyle(color: Colors.grey, fontSize: 12, height: 1.4),
             ),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            'Delivery to our server is not confirmation that emergency services were sent.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
           ),
         ],
       ),
@@ -407,7 +502,8 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
                   child: LinearProgressIndicator(
                     value: _holdProgress,
                     backgroundColor: Colors.transparent,
-                    valueColor: AlwaysStoppedAnimation<Color>(Colors.white.withOpacity(0.3)),
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                        Colors.white.withOpacity(0.3)),
                   ),
                 ),
               ),
@@ -424,7 +520,10 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
                       children: [
                         Text(
                           title,
-                          style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold),
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.bold),
                         ),
                         const SizedBox(height: 6),
                         Text(
@@ -450,21 +549,24 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
     Color statusColor;
     String statusText;
     IconData statusIcon;
+    final notDeliveredYet = alert.receivedAt == null &&
+        DateTime.now().toUtc().difference(alert.triggeredAt.toUtc()) >=
+            const Duration(seconds: 10);
 
     switch (alert.deliveryState) {
       case SosDeliveryState.queued:
         statusColor = Colors.amber;
-        statusText = 'Queued locally (retrying...)';
+        statusText = notDeliveredYet ? 'Not delivered yet' : 'Queued';
         statusIcon = Icons.cloud_queue;
         break;
       case SosDeliveryState.sending:
         statusColor = Colors.blue;
-        statusText = 'Sending to EmergencyIQ...';
+        statusText = notDeliveredYet ? 'Not delivered yet' : 'Sending';
         statusIcon = Icons.cloud_upload;
         break;
       case SosDeliveryState.serverReceived:
-        statusColor = Colors.teal;
-        statusText = 'Server Received • Awaiting Operator';
+        statusColor = Colors.green;
+        statusText = 'Delivered to control room operators';
         statusIcon = Icons.check_circle_outline;
         break;
       case SosDeliveryState.acknowledgedByOperator:
@@ -474,8 +576,8 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
         break;
       case SosDeliveryState.verified:
         statusColor = Colors.greenAccent;
-        statusText = 'Verified & Dispatched';
-        statusIcon = Icons.local_police;
+        statusText = 'Verified by operator';
+        statusIcon = Icons.verified_user;
         break;
       case SosDeliveryState.cancelled:
         statusColor = Colors.grey;
@@ -489,7 +591,7 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
         break;
       case SosDeliveryState.failed:
         statusColor = Colors.red;
-        statusText = 'Failed to transmit';
+        statusText = notDeliveredYet ? 'Not delivered yet' : 'Failed';
         statusIcon = Icons.error_outline;
         break;
     }
@@ -512,18 +614,68 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
                 Expanded(
                   child: Text(
                     statusText,
-                    style: TextStyle(color: statusColor, fontWeight: FontWeight.bold, fontSize: 14),
+                    style: TextStyle(
+                        color: statusColor,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14),
                   ),
                 ),
                 if (alert.deliveryState != SosDeliveryState.closed &&
                     alert.deliveryState != SosDeliveryState.cancelled)
                   TextButton(
                     onPressed: _cancelActiveSos,
-                    style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+                    style:
+                        TextButton.styleFrom(foregroundColor: Colors.redAccent),
                     child: const Text('Cancel SOS'),
                   ),
               ],
             ),
+            if (alert.failureReason != null || notDeliveredYet) ...[
+              const SizedBox(height: 8),
+              Text(
+                alert.failureReason ??
+                    'The alert is still queued and will retry automatically.',
+                style: const TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+              if (alert.failureReason?.contains('sign in again') == true)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: _signIn,
+                    child: const Text('Sign in'),
+                  ),
+                ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                height: 52,
+                child: FilledButton.icon(
+                  onPressed: () => _queueService.retryAlert(alert),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Retry'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                height: 52,
+                child: OutlinedButton.icon(
+                  onPressed: () => _callNumber('112'),
+                  icon: const Icon(Icons.call),
+                  label: const Text('Call 112'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                height: 52,
+                child: OutlinedButton.icon(
+                  onPressed: _callEmergencyContact,
+                  icon: const Icon(Icons.contact_phone),
+                  label: const Text('Call emergency contact'),
+                ),
+              ),
+            ],
             const Divider(color: Colors.grey, height: 16),
             Text(
               'Alert Type: ${alert.alertType.toUpperCase()} | Location: ${alert.locationStatus}',
@@ -541,23 +693,34 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
   }
 
   Widget _buildSilentSosScreen() {
-    // Neutral, discreet screen with dark background
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minHeight: MediaQuery.sizeOf(context).height - 48,
+            ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Icon(Icons.check_circle_outline, color: Colors.white24, size: 48),
+                const Icon(Icons.shield_outlined,
+                    color: Colors.white54, size: 40),
                 const SizedBox(height: 16),
                 const Text(
-                  'Emergency Request Registered',
-                  style: TextStyle(color: Colors.white38, fontSize: 14),
+                  'Silent SOS',
+                  style: TextStyle(color: Colors.white70, fontSize: 16),
                 ),
-                const SizedBox(height: 40),
+                const SizedBox(height: 20),
+                if (_activeAlert != null) _buildAlertStatusCard(_activeAlert!),
+                const SizedBox(height: 12),
+                const Text(
+                  'Delivery to our server is not confirmation that emergency services were sent.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+                const SizedBox(height: 20),
                 if (_showSilentCancel)
                   TextButton(
                     onPressed: _cancelActiveSos,
@@ -566,7 +729,6 @@ class _SosScreenState extends State<SosScreen> with SingleTickerProviderStateMix
                       style: TextStyle(color: Colors.white30, fontSize: 12),
                     ),
                   ),
-                const SizedBox(height: 20),
                 TextButton(
                   onPressed: () => setState(() => _isSilentSosActive = false),
                   child: const Text(

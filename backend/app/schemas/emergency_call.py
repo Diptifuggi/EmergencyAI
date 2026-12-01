@@ -112,6 +112,7 @@ class EmergencyCallOut(BaseModel):
 
     id: UUID
     user_id: UUID | None = None
+    alternate_phone: str | None = None
     call_type: str
     text_content: str | None = None
     requested_language: str | None = None

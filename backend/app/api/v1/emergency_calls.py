@@ -37,6 +37,7 @@ from ...core.language import bcp47_language
 from ...core.logger import get_logger
 from ...core.ws_manager import ws_manager
 from ...models.emergency_call import EmergencyCall
+from ...models.user_profile import UserProfile
 from ...schemas.emergency_call import (
     EmergencyCallListOut,
     EmergencyCallManualCreate,
@@ -964,11 +965,21 @@ async def get_emergency_call(
     call_id: uuid.UUID,
     current_user: UserOut = Depends(get_current_operator),
     db: AsyncSession = Depends(get_db),
-) -> EmergencyCall:
+) -> EmergencyCallOut:
     result = await db.get(EmergencyCall, call_id)
     if not result:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Emergency call not found")
-    return result
+    alternate_phone = None
+    if result.user_id is not None:
+        profile_result = await db.execute(
+            select(UserProfile.alternate_phone).where(
+                UserProfile.user_id == result.user_id
+            )
+        )
+        alternate_phone = profile_result.scalar_one_or_none()
+    return EmergencyCallOut.model_validate(result).model_copy(
+        update={"alternate_phone": alternate_phone}
+    )
 
 
 @router.patch("/{call_id}", response_model=EmergencyCallOut)

@@ -20,6 +20,7 @@ from ...models.track_session import TrackPoint, TrackSession, TrackSessionStatus
 from ...models.user import User
 from ...models.user_notification import UserNotification
 from ...models.user_profile import UserProfile
+from ...services.user_data_service import UserDataService
 from ...schemas.sos import (
     TrackAttachSOSRequest,
     TrackPointBatchCreate,
@@ -80,6 +81,11 @@ async def start_track_session(
     db: AsyncSession = Depends(get_db),
 ) -> TrackSessionOut:
     sos_rate_limiter.check_rate_limit(f"track_start_{current_user.id}", max_requests=10, window_seconds=60.0)
+    if not await UserDataService.has_location_consent(db, current_user.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Explicit location consent is required for TrackMe.",
+        )
 
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(hours=payload.duration_hours)
@@ -107,9 +113,19 @@ async def start_track_session(
             accuracy_m=payload.accuracy_m,
             battery_pct=payload.battery_pct,
             recorded_at=now,
+            received_at=now,
         )
         db.add(pt)
         points.append(pt)
+        await UserDataService.update_last_location(
+            db,
+            current_user.id,
+            pt.latitude,
+            pt.longitude,
+            pt.accuracy_m,
+            "trackme",
+            now,
+        )
 
     await db.commit()
     await db.refresh(session)
@@ -140,6 +156,11 @@ async def add_track_points(
     db: AsyncSession = Depends(get_db),
 ) -> List[TrackPointOut]:
     sos_rate_limiter.check_min_interval(f"track_pt_{session_id}", min_interval_seconds=2.0)
+    if not await UserDataService.has_location_consent(db, current_user.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Explicit location consent is required for TrackMe.",
+        )
 
     session = await db.get(TrackSession, session_id)
     if not session or session.user_id != current_user.id:
@@ -190,10 +211,22 @@ async def add_track_points(
             accuracy_m=item.accuracy_m,
             battery_pct=item.battery_pct,
             recorded_at=ts,
+            received_at=now,
         )
         db.add(pt)
         created_points.append(pt)
 
+    if created_points:
+        latest = max(created_points, key=lambda point: point.recorded_at)
+        await UserDataService.update_last_location(
+            db,
+            current_user.id,
+            latest.latitude,
+            latest.longitude,
+            latest.accuracy_m,
+            "trackme",
+            latest.recorded_at,
+        )
     await db.commit()
     for pt in created_points:
         await db.refresh(pt)

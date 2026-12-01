@@ -29,17 +29,23 @@ def upgrade() -> None:
                 "track_sessions",
                 sa.Column("share_with_control_room", sa.Boolean(), nullable=False, server_default="false"),
             )
-        if "sos_alert_id" not in cols:
+        if "linked_alert_id" not in cols:
             op.add_column(
                 "track_sessions",
                 sa.Column(
-                    "sos_alert_id",
+                    "linked_alert_id",
                     postgresql.UUID(as_uuid=True),
                     sa.ForeignKey("sos_alerts.id", ondelete="SET NULL"),
                     nullable=True,
                 ),
             )
-            op.create_index("ix_track_sessions_sos_alert_id", "track_sessions", ["sos_alert_id"])
+        session_indexes = {index["name"] for index in inspector.get_indexes("track_sessions")}
+        if "ix_track_sessions_user_id_status" not in session_indexes:
+            op.create_index(
+                "ix_track_sessions_user_id_status",
+                "track_sessions",
+                ["user_id", "status"],
+            )
 
     if "track_points" in existing_tables:
         pcols = {c["name"] for c in inspector.get_columns("track_points")}
@@ -48,10 +54,23 @@ def upgrade() -> None:
                 "track_points",
                 sa.Column("client_point_id", sa.String(length=64), nullable=True),
             )
-            op.create_unique_constraint(
+            op.create_index(
                 "uq_track_point_client_id",
                 "track_points",
                 ["session_id", "client_point_id"],
+                unique=True,
+            )
+        if "received_at" not in pcols:
+            op.add_column(
+                "track_points",
+                sa.Column("received_at", sa.DateTime(timezone=True), nullable=True),
+            )
+        point_indexes = {index["name"] for index in inspector.get_indexes("track_points")}
+        if "ix_track_points_session_id_recorded_at" not in point_indexes:
+            op.create_index(
+                "ix_track_points_session_id_recorded_at",
+                "track_points",
+                ["session_id", "recorded_at"],
             )
 
 

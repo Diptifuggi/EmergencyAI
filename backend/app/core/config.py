@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     SARVAM_TIMEOUT_SECONDS: float = 60.0
 
     PROFILE_ENCRYPTION_KEY: str = ''
+    ENFORCE_TERMS: bool = True
+    TERMS_VERSION: str = '2026-12-v1'
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / '.env',

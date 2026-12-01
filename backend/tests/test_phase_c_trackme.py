@@ -45,8 +45,12 @@ async def client_and_db():
 
 
 @pytest.mark.asyncio
-async def test_trackme_batch_points_dedup_and_rejects_future_timestamp(client_and_db):
+async def test_trackme_batch_points_dedup_and_rejects_future_timestamp(client_and_db, monkeypatch):
     client, db = client_and_db
+    monkeypatch.setattr(
+        "app.api.v1.track.UserDataService.has_location_consent",
+        AsyncMock(return_value=True),
+    )
     uid = uuid.uuid4()
     session_id = uuid.uuid4()
     app.dependency_overrides[get_current_citizen] = lambda: UserOut(
@@ -107,6 +111,29 @@ async def test_trackme_batch_points_dedup_and_rejects_future_timestamp(client_an
     items = ok_resp.json()
     assert len(items) == 1
     assert items[0]["client_point_id"] == "pt-2"
+
+
+@pytest.mark.asyncio
+async def test_trackme_requires_explicit_location_consent(client_and_db):
+    client, db = client_and_db
+    db.execute.return_value = _mock_exec(scalar_val=None)
+    user_id = uuid.uuid4()
+    app.dependency_overrides[get_current_citizen] = lambda: UserOut(
+        id=user_id,
+        username="track_user",
+        email="tu@example.com",
+        role_name="User",
+        is_active=True,
+        created_at=datetime.now(timezone.utc),
+    )
+
+    response = await client.post(
+        "/api/v1/track/start",
+        json={"duration_hours": 1},
+    )
+
+    assert response.status_code == 403
+    db.add.assert_not_called()
 
 
 @pytest.mark.asyncio
